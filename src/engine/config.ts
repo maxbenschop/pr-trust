@@ -31,10 +31,11 @@ export type TrustConfig = {
   labels: Labels;
 };
 
-export type Labels = { admitted: string; unknown: string; denounced: string; error: string };
+export type Labels = { admitted: string; exempt: string; unknown: string; denounced: string; error: string };
 
 export const DEFAULT_LABELS: Labels = {
   admitted: "trust: admitted",
+  exempt: "trust: exempt",
   unknown: "trust: unknown",
   denounced: "trust: denounced",
   error: "trust: check failed",
@@ -169,7 +170,7 @@ export function validateConfig(raw: unknown): TrustConfig {
     else {
       for (const [key, value] of Object.entries(raw.labels)) {
         if (!(key in DEFAULT_LABELS)) {
-          const hint = didYouMean(key, Object.keys(DEFAULT_LABELS)) || " (expected admitted, unknown, denounced, error)";
+          const hint = didYouMean(key, Object.keys(DEFAULT_LABELS)) || " (expected admitted, exempt, unknown, denounced, error)";
           problems.add(["labels", key], `labels: unknown key "${key}"${hint}`);
         } else if (typeof value !== "string" || value.length > 50) {
           problems.add(["labels", key], `labels.${key} must be text of at most 50 characters`);

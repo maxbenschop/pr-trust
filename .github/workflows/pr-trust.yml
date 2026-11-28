@@ -3,7 +3,7 @@ name: Contributor trust
 
 on:
   pull_request_target: # runs from the default branch; never checks out PR code
-    types: [opened, reopened]
+    types: [opened, reopened, synchronize] # synchronize: an exempt PR that later changes other files
   issue_comment: # a maintainer's "/vouch" adds the author to .github/VOUCHED.td
     types: [created]
   push: # the trust list changed: check open "trust: unknown" pull requests again

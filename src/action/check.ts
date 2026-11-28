@@ -1,6 +1,6 @@
 import { ANY, DEFAULT_CONFIG_YAML, DEFAULT_LABELS, parseConfig, SELF, type Labels, type TrustConfig } from "../engine/config.ts";
 import { formatDuration } from "../engine/duration.ts";
-import { evaluate, type Decision } from "../engine/rules.ts";
+import { evaluate, onlyExempt, type Decision } from "../engine/rules.ts";
 import { isLogin } from "../engine/vouchfile.ts";
 import type { GitHubClient } from "../github/client.ts";
 import { liveSources, readFirstFile } from "./live.ts";
@@ -23,6 +23,9 @@ export type Trigger = { action: string | null; sender: string | null };
 
 /** `Trigger.action` for a check run again because the project's own list changed. */
 export const LIST_CHANGED = "list-changed";
+
+/** `Trigger.action` for new commits pushed to the pull request. */
+export const SYNCHRONIZE = "synchronize";
 
 export type Status = Decision["status"] | "skipped" | "error";
 
@@ -117,7 +120,21 @@ export async function runCheck(gh: GitHubClient, input: CheckInput): Promise<Che
       warnings.push(`No rules found at ${input.configPath} on the default branch; using the built-in defaults.`);
     }
 
+    // New commits can only change the result of a PR that was exempt: who opened it is the
+    // same, and only the changed files decide `exempt`. Rules are not judged again for an
+    // author already admitted (a `merged` window may have lapsed since), so stop early unless
+    // the PR carries the exempt label or none of our labels.
+    const pushed = input.trigger.action === SYNCHRONIZE;
+    if (pushed) {
+      if (config.exemptPaths.length === 0) return skipped("new commits do not change the result without exempt_paths");
+      const why = settledOnPush(config.labels, pr.labels);
+      if (why) return skipped(why);
+    }
+
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
+    if (pushed && changedPaths && onlyExempt(config, changedPaths)) {
+      return skipped("the pull request still only changes exempt paths");
+    }
     const sources = liveSources(gh, {
       repo: pr.repo,
       ownListPath: config.ownList?.path ?? null,
@@ -159,6 +176,19 @@ export async function runCheck(gh: GitHubClient, input: CheckInput): Promise<Che
     }
     return { status: "error", reason, rule: null, actions, warnings, configSource, applied: !dryRun };
   }
+}
+
+/**
+ * Why new commits cannot change the result of a PR with these labels, or null when the PR
+ * must be checked again: it is labelled exempt, or carries none of our result labels.
+ */
+function settledOnPush(labels: Labels, prLabels: string[]): string | null {
+  if (labels.exempt !== "" && prLabels.includes(labels.exempt)) return null;
+  for (const kind of ["unknown", "denounced", "admitted"] as const) {
+    const label = labels[kind];
+    if (label !== "" && prLabels.includes(label)) return `new commits do not change the result of a PR labelled "${label}"`;
+  }
+  return null;
 }
 
 async function hasWriteAccess(gh: GitHubClient, pr: PullRequestInfo): Promise<boolean> {
@@ -296,6 +326,7 @@ export function renderMessage(
 
 const LABEL_STYLE: Record<keyof Labels, { color: string; description: string }> = {
   admitted: { color: "0e8a16", description: "Author is trusted by this project's contributor rules" },
+  exempt: { color: "c2e0c6", description: "Only changes paths exempt from the contributor check" },
   unknown: { color: "fbca04", description: "No contributor rule admits this author yet" },
   denounced: { color: "b60205", description: "Author is denounced in this project's trust list" },
   error: { color: "ededed", description: "The contributor trust check failed; needs a maintainer" },
@@ -315,8 +346,7 @@ export function planActions(input: {
   server?: string;
 }): PlannedAction[] {
   const { decision, config, pr, trigger } = input;
-  const kind: keyof Labels =
-    decision.status === "denounced" ? "denounced" : decision.status === "unknown" ? "unknown" : "admitted";
+  const kind: keyof Labels = decision.status;
   const label = config.labels[kind];
   const actions: PlannedAction[] = [];
 
@@ -327,7 +357,7 @@ export function planActions(input: {
   }
   if (label && !pr.labels.includes(label)) actions.push(addLabel(label, kind));
 
-  if (kind === "admitted") {
+  if (kind === "admitted" || kind === "exempt") {
     actions.push({
       kind: "update-comment",
       body: admittedMessage(pr.author!, decision.reason),

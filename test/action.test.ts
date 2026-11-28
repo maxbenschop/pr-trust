@@ -39,6 +39,7 @@ function fakeGitHub(world: {
   failCreated?: boolean;
   publicMembers?: string[]; // "org/login"
   failOrgs?: boolean;
+  prFiles?: string[]; // files changed by every pull request
 }) {
   const calls: Call[] = [];
   const graphqlCalls: string[] = [];
@@ -171,6 +172,9 @@ function fakeGitHub(world: {
         if (world.createPull) return { status: world.createPull.status, data: { message: world.createPull.message } as T };
         return { status: 201, data: { number: 50 } as T };
       }
+      if (method === "GET" && /\/pulls\/\d+\/files\?/.test(path)) {
+        return { status: 200, data: (world.prFiles ?? []).map((filename) => ({ filename })) as T };
+      }
       const pull = /\/pulls\/(\d+)$/.exec(path);
       if (method === "GET" && pull && world.failPulls?.includes(Number(pull[1]))) throw new Error("GitHub API GET returned 502");
       if (method === "GET" && pull) return { status: 200, data: world.pulls?.[Number(pull[1])] as T };
@@ -240,6 +244,89 @@ describe("runCheck", () => {
     const result = await runCheck(merged.gh, { ...base, pr: pr() });
     expect(result).toMatchObject({ status: "admitted", reason: "2 merged PRs in big/lib" });
     expect(result.warnings).toContain("No trust list found in friends/project.");
+  });
+
+  describe("new commits (synchronize)", () => {
+    const config = "own_list: none\nexempt_paths: [docs/**]\non_unknown: close\n";
+    const pushed = { ...base, trigger: { action: "synchronize", sender: "newbie" } };
+
+    it("checks an exempt PR again once it changes files outside the exempt paths", async () => {
+      const opened = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["docs/intro.md"] });
+      expect(await runCheck(opened.gh, { ...base, pr: pr() })).toMatchObject({ status: "exempt" });
+      expect(opened.writes()).toEqual(["POST /labels", "POST /issues/7/labels"]);
+      expect(opened.calls.find((c) => c.method === "POST" && c.path.endsWith("/issues/7/labels"))?.body).toEqual({
+        labels: ["trust: exempt"],
+      });
+
+      const later = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["docs/intro.md", "src/main.ts"] });
+      const result = await runCheck(later.gh, { ...pushed, pr: pr({ labels: ["trust: exempt"], changedFiles: 2 }) });
+      expect(result).toMatchObject({ status: "unknown", reason: "no rule admits this author" });
+      expect(later.writes()).toEqual([
+        "DELETE /issues/7/labels/trust%3A%20exempt",
+        "POST /labels",
+        "POST /issues/7/labels",
+        "POST /issues/7/comments",
+        "PATCH /pulls/7",
+      ]);
+    });
+
+    it("does nothing while the PR still only changes exempt paths", async () => {
+      const { gh, writes } = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["docs/a.md", "docs/b.md"] });
+      const result = await runCheck(gh, { ...pushed, pr: pr({ labels: ["trust: exempt"], changedFiles: 2 }) });
+      expect(result).toMatchObject({ status: "skipped", reason: "the pull request still only changes exempt paths" });
+      expect(writes()).toEqual([]);
+    });
+
+    it("stops before reading files when the result cannot change", async () => {
+      const noExempt = fakeGitHub({ files: { "me/repo:.github/trust.yml": "own_list: none\n" }, prFiles: ["src/main.ts"] });
+      expect(await runCheck(noExempt.gh, { ...pushed, pr: pr() })).toMatchObject({
+        status: "skipped",
+        reason: "new commits do not change the result without exempt_paths",
+      });
+
+      // Already unknown: a maintainer may have reopened it, so a push must not close it again.
+      const flagged = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["src/main.ts"] });
+      expect(await runCheck(flagged.gh, { ...pushed, pr: pr({ labels: ["trust: unknown"] }) })).toMatchObject({
+        status: "skipped",
+        reason: 'new commits do not change the result of a PR labelled "trust: unknown"',
+      });
+
+      for (const { calls, writes } of [noExempt, flagged]) {
+        expect(calls.some((c) => c.path.includes("/files"))).toBe(false);
+        expect(writes()).toEqual([]);
+      }
+    });
+
+    it("does not judge the rules again for an author already admitted", async () => {
+      // The merge that admitted the author has left the window since the PR was opened.
+      const { gh, calls, writes } = fakeGitHub({
+        files: { "me/repo:.github/trust.yml": `${config}admit:\n  - merged: { repo: self, min: 1 }\n` },
+        merged: {},
+        prFiles: ["src/main.ts"],
+      });
+      const result = await runCheck(gh, { ...pushed, pr: pr({ labels: ["trust: admitted"] }) });
+      expect(result).toMatchObject({
+        status: "skipped",
+        reason: 'new commits do not change the result of a PR labelled "trust: admitted"',
+      });
+      expect(calls.some((c) => c.path.includes("/files"))).toBe(false);
+      expect(writes()).toEqual([]);
+    });
+
+    it("checks a PR with none of its labels again", async () => {
+      const { gh } = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["src/main.ts"] });
+      expect(await runCheck(gh, { ...pushed, pr: pr() })).toMatchObject({ status: "unknown" });
+    });
+
+    it("checks every push again when the exempt label is turned off", async () => {
+      const rules = `${config}labels: { exempt: "" }\n`;
+      const opened = fakeGitHub({ files: { "me/repo:.github/trust.yml": rules }, prFiles: ["docs/intro.md"] });
+      expect(await runCheck(opened.gh, { ...base, pr: pr() })).toMatchObject({ status: "exempt" });
+      expect(opened.writes()).toEqual([]);
+
+      const later = fakeGitHub({ files: { "me/repo:.github/trust.yml": rules }, prFiles: ["src/main.ts"] });
+      expect(await runCheck(later.gh, { ...pushed, pr: pr() })).toMatchObject({ status: "unknown" });
+    });
   });
 
   describe("rules about the author rather than a repository", () => {

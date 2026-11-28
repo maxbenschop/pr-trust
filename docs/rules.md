@@ -12,12 +12,12 @@ All keys are optional. See [`examples/trust.yml`](../examples/trust.yml) for a c
 | `own_list` | `auto` | Your Vouch list: `auto` (`.github/VOUCHED.td`, then `VOUCHED.td`), a path, or `none`. The only list whose denouncements count. |
 | `admit` | none | Rules, checked in order (below). |
 | `min_account_age` | off | A period such as `30d`. When set, `admit` rules do not admit an account younger than this when the PR was opened; the PR is then `unknown`, with the account's age as the reason. Your own list and denouncements are unaffected. It only holds people back, never admits anyone: a guard against new accounts collecting cheap merges to pass `merged` rules. |
-| `exempt_paths` | none | Glob patterns. A PR that changes only matching files skips the check. |
+| `exempt_paths` | none | Glob patterns. A PR that changes only matching files skips the check. Add `synchronize` to the workflow's `pull_request_target` types so a PR is checked again when later commits change other files (see [Limitations](limitations.md#the-action)). |
 | `on_unknown` | `label` | `label` or `close`. |
 | `on_denounced` | `close` | `label` or `close`. |
 | `comment` | `unknown` | Comment on PRs from unadmitted authors (`unknown`), or only when closing (`never`). |
 | `message_file` | built-in | Markdown file on your default branch with the comment text. Placeholders: `{author}`, `{reason}`, `{repo}`, `{next}`, `{rules}` (your rules as a list). See [`examples/trust-message.md`](../examples/trust-message.md). |
-| `labels` | `trust: admitted`, `trust: unknown`, `trust: denounced`, `trust: check failed` | Label names for `admitted`, `unknown`, `denounced` and `error`; `""` turns one off. |
+| `labels` | `trust: admitted`, `trust: exempt`, `trust: unknown`, `trust: denounced`, `trust: check failed` | Label names for `admitted`, `exempt`, `unknown`, `denounced` and `error`; `""` turns one off. On `synchronize`, only PRs labelled exempt or with none of these labels are checked again, so turning the exempt label off makes every push to an exempt PR read its file list. |
 
 `admit` rules:
 

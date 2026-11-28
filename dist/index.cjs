@@ -9186,6 +9186,7 @@ function formatDuration(duration) {
 // src/engine/config.ts
 var DEFAULT_LABELS = {
   admitted: "trust: admitted",
+  exempt: "trust: exempt",
   unknown: "trust: unknown",
   denounced: "trust: denounced",
   error: "trust: check failed"
@@ -9293,7 +9294,7 @@ function validateConfig(raw) {
     else {
       for (const [key, value] of Object.entries(raw.labels)) {
         if (!(key in DEFAULT_LABELS)) {
-          const hint = didYouMean(key, Object.keys(DEFAULT_LABELS)) || " (expected admitted, unknown, denounced, error)";
+          const hint = didYouMean(key, Object.keys(DEFAULT_LABELS)) || " (expected admitted, exempt, unknown, denounced, error)";
           problems.add(["labels", key], `labels: unknown key "${key}"${hint}`);
         } else if (typeof value !== "string" || value.length > 50) {
           problems.add(["labels", key], `labels.${key} must be text of at most 50 characters`);
@@ -9876,11 +9877,8 @@ async function evaluate(input2, sources) {
     }
     return { status: "admitted", rule: describeRule(rule), reason };
   }
-  if (config.exemptPaths.length > 0 && input2.changedPaths && input2.changedPaths.length > 0) {
-    const matches = (0, import_picomatch2.default)(config.exemptPaths, { dot: true });
-    if (input2.changedPaths.every((path) => matches(path))) {
-      return { status: "exempt", reason: "only changes exempt paths" };
-    }
+  if (input2.changedPaths && onlyExempt(config, input2.changedPaths)) {
+    return { status: "exempt", reason: "only changes exempt paths" };
   }
   if (heldBack && config.minAccountAge) {
     const age = formatDuration(config.minAccountAge);
@@ -9888,6 +9886,11 @@ async function evaluate(input2, sources) {
     return { status: "unknown", reason, heldBack };
   }
   return { status: "unknown", reason: "no rule admits this author" };
+}
+function onlyExempt(config, paths) {
+  if (config.exemptPaths.length === 0 || paths.length === 0) return false;
+  const matches = (0, import_picomatch2.default)(config.exemptPaths, { dot: true });
+  return paths.every((path) => matches(path));
 }
 async function matchRule(rule, input2, login, sources) {
   const { at } = input2;
@@ -10167,6 +10170,7 @@ function liveSources(gh, options) {
 // src/action/check.ts
 var COMMENT_MARKER = "<!-- pr-trust -->";
 var LIST_CHANGED = "list-changed";
+var SYNCHRONIZE = "synchronize";
 var WRITE_PERMISSIONS = /* @__PURE__ */ new Set(["admin", "maintain", "write"]);
 var MAINTAINER_ASSOCIATIONS = /* @__PURE__ */ new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 function pullRequestFromApi(repo, pr) {
@@ -10214,7 +10218,16 @@ async function runCheck(gh, input2) {
     if (configSource.startsWith("built-in")) {
       warnings.push(`No rules found at ${input2.configPath} on the default branch; using the built-in defaults.`);
     }
+    const pushed = input2.trigger.action === SYNCHRONIZE;
+    if (pushed) {
+      if (config.exemptPaths.length === 0) return skipped("new commits do not change the result without exempt_paths");
+      const why = settledOnPush(config.labels, pr.labels);
+      if (why) return skipped(why);
+    }
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
+    if (pushed && changedPaths && onlyExempt(config, changedPaths)) {
+      return skipped("the pull request still only changes exempt paths");
+    }
     const sources = liveSources(gh, {
       repo: pr.repo,
       ownListPath: config.ownList?.path ?? null,
@@ -10253,6 +10266,14 @@ async function runCheck(gh, input2) {
     }
     return { status: "error", reason, rule: null, actions, warnings, configSource, applied: !dryRun };
   }
+}
+function settledOnPush(labels, prLabels) {
+  if (labels.exempt !== "" && prLabels.includes(labels.exempt)) return null;
+  for (const kind of ["unknown", "denounced", "admitted"]) {
+    const label = labels[kind];
+    if (label !== "" && prLabels.includes(label)) return `new commits do not change the result of a PR labelled "${label}"`;
+  }
+  return null;
 }
 async function hasWriteAccess(gh, pr) {
   const { status, data } = await gh.rest(
@@ -10367,6 +10388,7 @@ ${body.trim()}
 }
 var LABEL_STYLE = {
   admitted: { color: "0e8a16", description: "Author is trusted by this project's contributor rules" },
+  exempt: { color: "c2e0c6", description: "Only changes paths exempt from the contributor check" },
   unknown: { color: "fbca04", description: "No contributor rule admits this author yet" },
   denounced: { color: "b60205", description: "Author is denounced in this project's trust list" },
   error: { color: "ededed", description: "The contributor trust check failed; needs a maintainer" }
@@ -10376,7 +10398,7 @@ function addLabel(label, kind) {
 }
 function planActions(input2) {
   const { decision, config, pr, trigger } = input2;
-  const kind = decision.status === "denounced" ? "denounced" : decision.status === "unknown" ? "unknown" : "admitted";
+  const kind = decision.status;
   const label = config.labels[kind];
   const actions = [];
   const ours = new Set(Object.values(config.labels).filter((l) => l !== ""));
@@ -10384,7 +10406,7 @@ function planActions(input2) {
     if (ours.has(existing) && existing !== label) actions.push({ kind: "remove-label", label: existing });
   }
   if (label && !pr.labels.includes(label)) actions.push(addLabel(label, kind));
-  if (kind === "admitted") {
+  if (kind === "admitted" || kind === "exempt") {
     actions.push({
       kind: "update-comment",
       body: admittedMessage(pr.author, decision.reason)

@@ -45,8 +45,9 @@ files on your default branch.
 
 ## What happens on each pull request
 
-1. The workflow starts when a PR is opened or reopened. It runs with your repository's
-   token and never checks out or runs the PR's code.
+1. The workflow starts when a PR is opened or reopened (and, with `synchronize`, when new
+   commits are pushed, so an exempt PR that later changes other files is checked again). It
+   runs with your repository's token and never checks out or runs the PR's code.
 2. PRs that are closed, opened by bots, or opened by people with write access are skipped.
 3. The rules are read from your default branch, so a PR cannot change the rules that judge it.
    Without a rules file, the built-in defaults apply (your own Vouch list, or one earlier

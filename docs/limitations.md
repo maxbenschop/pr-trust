@@ -10,6 +10,24 @@
 - It acts on the PR's state when the event fired. A PR edited later is not checked again
   unless it is reopened, a maintainer comments `/vouch`, or (with the `push` trigger) your
   own list changes.
+- With `exempt_paths`, a PR opened with only exempt files is **exempt**, and new commits that
+  change other files go unnoticed unless the workflow also runs on `synchronize`:
+
+  ```yaml
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  ```
+
+  On `synchronize` (v0.1.4 or later) the Action checks the PR again only when the result
+  could change: it stops at once without `exempt_paths`, and for a PR labelled admitted,
+  unknown or denounced. An author already admitted stays admitted, even if the rule that
+  admitted them (a `merged` window, say) no longer matches, and a PR a maintainer reopened
+  is not closed again. A PR labelled exempt, or with none of the labels, is checked again:
+  if it still only changes exempt paths nothing happens, otherwise it is judged as if it had
+  just been opened. A push therefore costs one run, plus the file list for an exempt PR, and
+  the rules once it leaves the exempt paths. PRs that were exempt under v0.1.3 or earlier
+  carry the admitted label and are not checked again. With the unknown label turned off
+  (`""`), a PR a maintainer reopened can be closed again by a later push.
 - `merged: { repo: any }` reads at most 300 search results per check; an author with many
   merges they made themselves may count short of `min`, with a warning. A failed search,
   membership check or account lookup is a rule that does not match, plus a warning (with
