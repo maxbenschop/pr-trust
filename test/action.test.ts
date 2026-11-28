@@ -254,12 +254,15 @@ describe("runCheck", () => {
       const opened = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["docs/intro.md"] });
       expect(await runCheck(opened.gh, { ...base, pr: pr() })).toMatchObject({ status: "exempt" });
       expect(opened.writes()).toEqual(["POST /labels", "POST /issues/7/labels"]);
+      expect(opened.calls.find((c) => c.method === "POST" && c.path.endsWith("/issues/7/labels"))?.body).toEqual({
+        labels: ["trust: exempt"],
+      });
 
       const later = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["docs/intro.md", "src/main.ts"] });
-      const result = await runCheck(later.gh, { ...pushed, pr: pr({ labels: ["trust: admitted"], changedFiles: 2 }) });
+      const result = await runCheck(later.gh, { ...pushed, pr: pr({ labels: ["trust: exempt"], changedFiles: 2 }) });
       expect(result).toMatchObject({ status: "unknown", reason: "no rule admits this author" });
       expect(later.writes()).toEqual([
-        "DELETE /issues/7/labels/trust%3A%20admitted",
+        "DELETE /issues/7/labels/trust%3A%20exempt",
         "POST /labels",
         "POST /issues/7/labels",
         "POST /issues/7/comments",
@@ -269,7 +272,7 @@ describe("runCheck", () => {
 
     it("does nothing while the PR still only changes exempt paths", async () => {
       const { gh, writes } = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["docs/a.md", "docs/b.md"] });
-      const result = await runCheck(gh, { ...pushed, pr: pr({ labels: ["trust: admitted"], changedFiles: 2 }) });
+      const result = await runCheck(gh, { ...pushed, pr: pr({ labels: ["trust: exempt"], changedFiles: 2 }) });
       expect(result).toMatchObject({ status: "skipped", reason: "the pull request still only changes exempt paths" });
       expect(writes()).toEqual([]);
     });
@@ -294,14 +297,35 @@ describe("runCheck", () => {
       }
     });
 
-    it("keeps an author admitted by a rule admitted", async () => {
-      const { gh } = fakeGitHub({
+    it("does not judge the rules again for an author already admitted", async () => {
+      // The merge that admitted the author has left the window since the PR was opened.
+      const { gh, calls, writes } = fakeGitHub({
         files: { "me/repo:.github/trust.yml": `${config}admit:\n  - merged: { repo: self, min: 1 }\n` },
-        merged: { "me/repo:newbie": 1 },
+        merged: {},
         prFiles: ["src/main.ts"],
       });
       const result = await runCheck(gh, { ...pushed, pr: pr({ labels: ["trust: admitted"] }) });
-      expect(result).toMatchObject({ status: "admitted", rule: expect.stringContaining("merged") });
+      expect(result).toMatchObject({
+        status: "skipped",
+        reason: 'new commits do not change the result of a PR labelled "trust: admitted"',
+      });
+      expect(calls.some((c) => c.path.includes("/files"))).toBe(false);
+      expect(writes()).toEqual([]);
+    });
+
+    it("checks a PR with none of its labels again", async () => {
+      const { gh } = fakeGitHub({ files: { "me/repo:.github/trust.yml": config }, prFiles: ["src/main.ts"] });
+      expect(await runCheck(gh, { ...pushed, pr: pr() })).toMatchObject({ status: "unknown" });
+    });
+
+    it("checks every push again when the exempt label is turned off", async () => {
+      const rules = `${config}labels: { exempt: "" }\n`;
+      const opened = fakeGitHub({ files: { "me/repo:.github/trust.yml": rules }, prFiles: ["docs/intro.md"] });
+      expect(await runCheck(opened.gh, { ...base, pr: pr() })).toMatchObject({ status: "exempt" });
+      expect(opened.writes()).toEqual([]);
+
+      const later = fakeGitHub({ files: { "me/repo:.github/trust.yml": rules }, prFiles: ["src/main.ts"] });
+      expect(await runCheck(later.gh, { ...pushed, pr: pr() })).toMatchObject({ status: "unknown" });
     });
   });
 

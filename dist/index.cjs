@@ -9186,6 +9186,7 @@ function formatDuration(duration) {
 // src/engine/config.ts
 var DEFAULT_LABELS = {
   admitted: "trust: admitted",
+  exempt: "trust: exempt",
   unknown: "trust: unknown",
   denounced: "trust: denounced",
   error: "trust: check failed"
@@ -9293,7 +9294,7 @@ function validateConfig(raw) {
     else {
       for (const [key, value] of Object.entries(raw.labels)) {
         if (!(key in DEFAULT_LABELS)) {
-          const hint = didYouMean(key, Object.keys(DEFAULT_LABELS)) || " (expected admitted, unknown, denounced, error)";
+          const hint = didYouMean(key, Object.keys(DEFAULT_LABELS)) || " (expected admitted, exempt, unknown, denounced, error)";
           problems.add(["labels", key], `labels: unknown key "${key}"${hint}`);
         } else if (typeof value !== "string" || value.length > 50) {
           problems.add(["labels", key], `labels.${key} must be text of at most 50 characters`);
@@ -10220,8 +10221,8 @@ async function runCheck(gh, input2) {
     const pushed = input2.trigger.action === SYNCHRONIZE;
     if (pushed) {
       if (config.exemptPaths.length === 0) return skipped("new commits do not change the result without exempt_paths");
-      const flagged = [config.labels.unknown, config.labels.denounced].filter((l) => l !== "" && pr.labels.includes(l));
-      if (flagged.length > 0) return skipped(`new commits do not change the result of a PR labelled "${flagged[0]}"`);
+      const why = settledOnPush(config.labels, pr.labels);
+      if (why) return skipped(why);
     }
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
     if (pushed && changedPaths && onlyExempt(config, changedPaths)) {
@@ -10265,6 +10266,14 @@ async function runCheck(gh, input2) {
     }
     return { status: "error", reason, rule: null, actions, warnings, configSource, applied: !dryRun };
   }
+}
+function settledOnPush(labels, prLabels) {
+  if (labels.exempt !== "" && prLabels.includes(labels.exempt)) return null;
+  for (const kind of ["unknown", "denounced", "admitted"]) {
+    const label = labels[kind];
+    if (label !== "" && prLabels.includes(label)) return `new commits do not change the result of a PR labelled "${label}"`;
+  }
+  return null;
 }
 async function hasWriteAccess(gh, pr) {
   const { status, data } = await gh.rest(
@@ -10379,6 +10388,7 @@ ${body.trim()}
 }
 var LABEL_STYLE = {
   admitted: { color: "0e8a16", description: "Author is trusted by this project's contributor rules" },
+  exempt: { color: "c2e0c6", description: "Only changes paths exempt from the contributor check" },
   unknown: { color: "fbca04", description: "No contributor rule admits this author yet" },
   denounced: { color: "b60205", description: "Author is denounced in this project's trust list" },
   error: { color: "ededed", description: "The contributor trust check failed; needs a maintainer" }
@@ -10388,7 +10398,7 @@ function addLabel(label, kind) {
 }
 function planActions(input2) {
   const { decision, config, pr, trigger } = input2;
-  const kind = decision.status === "denounced" ? "denounced" : decision.status === "unknown" ? "unknown" : "admitted";
+  const kind = decision.status;
   const label = config.labels[kind];
   const actions = [];
   const ours = new Set(Object.values(config.labels).filter((l) => l !== ""));
@@ -10396,7 +10406,7 @@ function planActions(input2) {
     if (ours.has(existing) && existing !== label) actions.push({ kind: "remove-label", label: existing });
   }
   if (label && !pr.labels.includes(label)) actions.push(addLabel(label, kind));
-  if (kind === "admitted") {
+  if (kind === "admitted" || kind === "exempt") {
     actions.push({
       kind: "update-comment",
       body: admittedMessage(pr.author, decision.reason)
