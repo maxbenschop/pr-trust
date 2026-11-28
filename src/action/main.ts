@@ -2,6 +2,8 @@
  * GitHub Action entry point. Reads the event and inputs from the runner's environment,
  * runs the check and reports through outputs, annotations and the job summary.
  * Inputs: github-token, config, dry-run, pr-number, as-author, fail-on-error, validate.
+ * On `synchronize` (new commits) it checks the pull request again only if that could change
+ * the result, which only happens with exempt_paths (check.ts).
  * On an `issue_comment` event it handles the `/vouch` command instead (see vouch.ts), and
  * on a `push` that changed the trust list it checks waiting pull requests again (recheck.ts).
  * With the `validate` input it only checks a rules file and changes nothing (validate.ts).

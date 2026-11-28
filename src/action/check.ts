@@ -1,6 +1,6 @@
 import { ANY, DEFAULT_CONFIG_YAML, DEFAULT_LABELS, parseConfig, SELF, type Labels, type TrustConfig } from "../engine/config.ts";
 import { formatDuration } from "../engine/duration.ts";
-import { evaluate, type Decision } from "../engine/rules.ts";
+import { evaluate, onlyExempt, type Decision } from "../engine/rules.ts";
 import { isLogin } from "../engine/vouchfile.ts";
 import type { GitHubClient } from "../github/client.ts";
 import { liveSources, readFirstFile } from "./live.ts";
@@ -23,6 +23,9 @@ export type Trigger = { action: string | null; sender: string | null };
 
 /** `Trigger.action` for a check run again because the project's own list changed. */
 export const LIST_CHANGED = "list-changed";
+
+/** `Trigger.action` for new commits pushed to the pull request. */
+export const SYNCHRONIZE = "synchronize";
 
 export type Status = Decision["status"] | "skipped" | "error";
 
@@ -117,7 +120,19 @@ export async function runCheck(gh: GitHubClient, input: CheckInput): Promise<Che
       warnings.push(`No rules found at ${input.configPath} on the default branch; using the built-in defaults.`);
     }
 
+    // New commits can only change the result of a PR that was exempt: who opened it is the
+    // same, and only the changed files decide `exempt`. Stop early whenever that cannot apply.
+    const pushed = input.trigger.action === SYNCHRONIZE;
+    if (pushed) {
+      if (config.exemptPaths.length === 0) return skipped("new commits do not change the result without exempt_paths");
+      const flagged = [config.labels.unknown, config.labels.denounced].filter((l) => l !== "" && pr.labels.includes(l));
+      if (flagged.length > 0) return skipped(`new commits do not change the result of a PR labelled "${flagged[0]}"`);
+    }
+
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
+    if (pushed && changedPaths && onlyExempt(config, changedPaths)) {
+      return skipped("the pull request still only changes exempt paths");
+    }
     const sources = liveSources(gh, {
       repo: pr.repo,
       ownListPath: config.ownList?.path ?? null,

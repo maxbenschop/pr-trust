@@ -78,11 +78,8 @@ export async function evaluate(input: EvaluateInput, sources: TrustSources): Pro
     return { status: "admitted", rule: describeRule(rule), reason };
   }
 
-  if (config.exemptPaths.length > 0 && input.changedPaths && input.changedPaths.length > 0) {
-    const matches = picomatch(config.exemptPaths, { dot: true });
-    if (input.changedPaths.every((path) => matches(path))) {
-      return { status: "exempt", reason: "only changes exempt paths" };
-    }
+  if (input.changedPaths && onlyExempt(config, input.changedPaths)) {
+    return { status: "exempt", reason: "only changes exempt paths" };
   }
 
   if (heldBack && config.minAccountAge) {
@@ -94,6 +91,13 @@ export async function evaluate(input: EvaluateInput, sources: TrustSources): Pro
     return { status: "unknown", reason, heldBack };
   }
   return { status: "unknown", reason: "no rule admits this author" };
+}
+
+/** Whether every one of `paths` (at least one) matches `exempt_paths`. */
+export function onlyExempt(config: TrustConfig, paths: string[]): boolean {
+  if (config.exemptPaths.length === 0 || paths.length === 0) return false;
+  const matches = picomatch(config.exemptPaths, { dot: true });
+  return paths.every((path) => matches(path));
 }
 
 /** Why `rule` admits the author, or null when it does not. */

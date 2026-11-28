@@ -9876,11 +9876,8 @@ async function evaluate(input2, sources) {
     }
     return { status: "admitted", rule: describeRule(rule), reason };
   }
-  if (config.exemptPaths.length > 0 && input2.changedPaths && input2.changedPaths.length > 0) {
-    const matches = (0, import_picomatch2.default)(config.exemptPaths, { dot: true });
-    if (input2.changedPaths.every((path) => matches(path))) {
-      return { status: "exempt", reason: "only changes exempt paths" };
-    }
+  if (input2.changedPaths && onlyExempt(config, input2.changedPaths)) {
+    return { status: "exempt", reason: "only changes exempt paths" };
   }
   if (heldBack && config.minAccountAge) {
     const age = formatDuration(config.minAccountAge);
@@ -9888,6 +9885,11 @@ async function evaluate(input2, sources) {
     return { status: "unknown", reason, heldBack };
   }
   return { status: "unknown", reason: "no rule admits this author" };
+}
+function onlyExempt(config, paths) {
+  if (config.exemptPaths.length === 0 || paths.length === 0) return false;
+  const matches = (0, import_picomatch2.default)(config.exemptPaths, { dot: true });
+  return paths.every((path) => matches(path));
 }
 async function matchRule(rule, input2, login, sources) {
   const { at } = input2;
@@ -10167,6 +10169,7 @@ function liveSources(gh, options) {
 // src/action/check.ts
 var COMMENT_MARKER = "<!-- pr-trust -->";
 var LIST_CHANGED = "list-changed";
+var SYNCHRONIZE = "synchronize";
 var WRITE_PERMISSIONS = /* @__PURE__ */ new Set(["admin", "maintain", "write"]);
 var MAINTAINER_ASSOCIATIONS = /* @__PURE__ */ new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 function pullRequestFromApi(repo, pr) {
@@ -10214,7 +10217,16 @@ async function runCheck(gh, input2) {
     if (configSource.startsWith("built-in")) {
       warnings.push(`No rules found at ${input2.configPath} on the default branch; using the built-in defaults.`);
     }
+    const pushed = input2.trigger.action === SYNCHRONIZE;
+    if (pushed) {
+      if (config.exemptPaths.length === 0) return skipped("new commits do not change the result without exempt_paths");
+      const flagged = [config.labels.unknown, config.labels.denounced].filter((l) => l !== "" && pr.labels.includes(l));
+      if (flagged.length > 0) return skipped(`new commits do not change the result of a PR labelled "${flagged[0]}"`);
+    }
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
+    if (pushed && changedPaths && onlyExempt(config, changedPaths)) {
+      return skipped("the pull request still only changes exempt paths");
+    }
     const sources = liveSources(gh, {
       repo: pr.repo,
       ownListPath: config.ownList?.path ?? null,

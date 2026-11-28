@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Pull requests that were exempt are checked again when later commits change files outside
+  `exempt_paths` (#4). Add `synchronize` to the workflow's `pull_request_target` types. On a
+  push the Action stops at once when the result cannot change: no `exempt_paths`, a PR
+  already labelled unknown or denounced, or one that still only changes exempt paths.
+  The examples and README gain `synchronize` when they are pinned to this release.
+
 ## 0.1.3 (2026-11-28)
 
 - Shorter Action description, as the GitHub Marketplace requires (under 125 characters).

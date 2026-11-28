@@ -9527,11 +9527,8 @@ async function evaluate(input, sources) {
     }
     return { status: "admitted", rule: describeRule(rule), reason };
   }
-  if (config.exemptPaths.length > 0 && input.changedPaths && input.changedPaths.length > 0) {
-    const matches = (0, import_picomatch.default)(config.exemptPaths, { dot: true });
-    if (input.changedPaths.every((path3) => matches(path3))) {
-      return { status: "exempt", reason: "only changes exempt paths" };
-    }
+  if (input.changedPaths && onlyExempt(config, input.changedPaths)) {
+    return { status: "exempt", reason: "only changes exempt paths" };
   }
   if (heldBack && config.minAccountAge) {
     const age = formatDuration(config.minAccountAge);
@@ -9539,6 +9536,11 @@ async function evaluate(input, sources) {
     return { status: "unknown", reason, heldBack };
   }
   return { status: "unknown", reason: "no rule admits this author" };
+}
+function onlyExempt(config, paths) {
+  if (config.exemptPaths.length === 0 || paths.length === 0) return false;
+  const matches = (0, import_picomatch.default)(config.exemptPaths, { dot: true });
+  return paths.every((path3) => matches(path3));
 }
 async function matchRule(rule, input, login, sources) {
   const { at } = input;
@@ -10348,7 +10350,16 @@ async function runCheck(gh, input) {
     if (configSource.startsWith("built-in")) {
       warnings.push(`No rules found at ${input.configPath} on the default branch; using the built-in defaults.`);
     }
+    const pushed = input.trigger.action === SYNCHRONIZE;
+    if (pushed) {
+      if (config.exemptPaths.length === 0) return skipped("new commits do not change the result without exempt_paths");
+      const flagged = [config.labels.unknown, config.labels.denounced].filter((l) => l !== "" && pr.labels.includes(l));
+      if (flagged.length > 0) return skipped(`new commits do not change the result of a PR labelled "${flagged[0]}"`);
+    }
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
+    if (pushed && changedPaths && onlyExempt(config, changedPaths)) {
+      return skipped("the pull request still only changes exempt paths");
+    }
     const sources = liveSources(gh, {
       repo: pr.repo,
       ownListPath: config.ownList?.path ?? null,
@@ -10561,7 +10572,7 @@ async function findOurComment(gh, issue) {
   }
   return null;
 }
-var COMMENT_MARKER, LIST_CHANGED, WRITE_PERMISSIONS, MAINTAINER_ASSOCIATIONS, SITE, HEADING, FOOTER, DEFAULT_MESSAGE, DENOUNCED_MESSAGE, LABEL_STYLE;
+var COMMENT_MARKER, LIST_CHANGED, SYNCHRONIZE, WRITE_PERMISSIONS, MAINTAINER_ASSOCIATIONS, SITE, HEADING, FOOTER, DEFAULT_MESSAGE, DENOUNCED_MESSAGE, LABEL_STYLE;
 var init_check = __esm({
   "src/action/check.ts"() {
     "use strict";
@@ -10572,6 +10583,7 @@ var init_check = __esm({
     init_live();
     COMMENT_MARKER = "<!-- pr-trust -->";
     LIST_CHANGED = "list-changed";
+    SYNCHRONIZE = "synchronize";
     WRITE_PERMISSIONS = /* @__PURE__ */ new Set(["admin", "maintain", "write"]);
     MAINTAINER_ASSOCIATIONS = /* @__PURE__ */ new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
     SITE = "https://maxbenschop.github.io/pr-trust";
