@@ -19,29 +19,37 @@ export function normalizeLogin(login: string): string {
   return login.trim().replace(/^@/, "").toLowerCase();
 }
 
+/**
+ * The GitHub login a list line is about, and whether it denounces it; null for a comment,
+ * a blank line or another platform's entry.
+ */
+function parseEntry(rawLine: string): { login: string; denounced: boolean } | null {
+  let line = rawLine.trim();
+  if (line === "" || line.startsWith("#")) return null;
+
+  let denounced = false;
+  if (line.startsWith("-")) {
+    denounced = true;
+    line = line.slice(1).trim();
+  } else if (line.startsWith("+")) {
+    line = line.slice(1).trim();
+  }
+
+  const handle = line.split(/\s+/, 1)[0] ?? "";
+  const colon = handle.indexOf(":");
+  const platform = colon === -1 ? "github" : handle.slice(0, colon).toLowerCase();
+  const login = normalizeLogin(colon === -1 ? handle : handle.slice(colon + 1));
+  if (login === "" || (platform !== "github" && platform !== "github.com")) return null;
+  return { login, denounced };
+}
+
 export function parseVouchFile(text: string): VouchList {
   const vouched = new Set<string>();
   const denounced = new Set<string>();
 
   for (const rawLine of text.split(/\r?\n/)) {
-    let line = rawLine.trim();
-    if (line === "" || line.startsWith("#")) continue;
-
-    let isDenounced = false;
-    if (line.startsWith("-")) {
-      isDenounced = true;
-      line = line.slice(1).trim();
-    } else if (line.startsWith("+")) {
-      line = line.slice(1).trim();
-    }
-
-    const handle = line.split(/\s+/, 1)[0] ?? "";
-    const colon = handle.indexOf(":");
-    const platform = colon === -1 ? "github" : handle.slice(0, colon).toLowerCase();
-    const login = normalizeLogin(colon === -1 ? handle : handle.slice(colon + 1));
-    if (login === "" || (platform !== "github" && platform !== "github.com")) continue;
-
-    (isDenounced ? denounced : vouched).add(login);
+    const entry = parseEntry(rawLine);
+    if (entry) (entry.denounced ? denounced : vouched).add(entry.login);
   }
 
   // If a login appears both ways, the denouncement wins.
@@ -93,6 +101,14 @@ export function addVouch(text: string | null, login: string): AddVouchResult {
   if (list.denounced.has(key)) return { result: "denounced" };
   if (list.vouched.has(key)) return { result: "already-vouched" };
 
+  return { result: "added", text: insertEntry(text, key, vouchEntry(text, login)) };
+}
+
+/**
+ * Inserts `entry` (for the lowercased username `key`) the way `addVouch` does: before the
+ * first entry sorting after it when the entries are sorted, else after the last entry.
+ */
+function insertEntry(text: string, key: string, entry: string): string {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop(); // the trailing newline
@@ -113,8 +129,67 @@ export function addVouch(text: string | null, login: string): AddVouchResult {
   else if (sorted && after) at = after.index;
   else at = entries.at(-1)!.index + 1;
 
-  lines.splice(at, 0, vouchEntry(text, login));
-  return { result: "added", text: lines.join(eol) + eol };
+  lines.splice(at, 0, entry);
+  return lines.join(eol) + eol;
+}
+
+/** Removes every GitHub line about `key`, vouch or denouncement; other lines stay as they are. */
+function removeEntries(text: string, key: string): string {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const kept = text.split(/\r?\n/).filter((line) => parseEntry(line)?.login !== key);
+  return kept.join(eol);
+}
+
+/**
+ * A denouncement's details as written after the handle: one line of plain text, whitespace
+ * collapsed, no control characters, at most 200 characters; null when nothing is left.
+ */
+export function cleanReason(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  const clean = reason.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+  if (clean === "") return null;
+  return clean.length > 200 ? clean.slice(0, 200).trimEnd() : clean;
+}
+
+/** The line `denounce` writes for `login`: `-` and the login in the list's style, then the reason. */
+export function denounceEntry(text: string | null, login: string, reason: string | null): string {
+  const details = cleanReason(reason);
+  return `-${vouchEntry(text, login)}${details ? ` ${details}` : ""}`;
+}
+
+export type DenounceResult = { result: "denounced"; text: string } | { result: "already-denounced" };
+
+/**
+ * Denounces `login` in a list's text (`null`: no list yet), as Vouch's `vouch denounce`
+ * does: any line vouching for them is removed, and a `-login reason` line is inserted in
+ * sorted order. Like `addVouch`, every other line stays as it is. A login that is denounced
+ * already is left alone, reason and all.
+ */
+export function denounce(text: string | null, login: string, reason: string | null): DenounceResult {
+  if (!isLogin(login)) throw new Error(`not a GitHub username: ${JSON.stringify(login)}`);
+  const key = login.toLowerCase();
+  if (text === null) return { result: "denounced", text: `${NEW_VOUCH_FILE_HEADER}${denounceEntry(null, login, reason)}\n` };
+  if (parseVouchFile(text).denounced.has(key)) return { result: "already-denounced" };
+  // The style is decided before the vouch line goes, so a list of github: lines stays one.
+  const entry = denounceEntry(text, login, reason);
+  return { result: "denounced", text: insertEntry(removeEntries(text, key), key, entry) };
+}
+
+export type RemoveVouchResult = { result: "removed"; text: string } | { result: "not-vouched" } | { result: "denounced" };
+
+/**
+ * Removes every line vouching for `login`, as Vouch's `vouch remove` does, except that a
+ * denounced login is never changed: lifting a denouncement is left to a person editing the
+ * list.
+ */
+export function removeVouch(text: string | null, login: string): RemoveVouchResult {
+  if (!isLogin(login)) throw new Error(`not a GitHub username: ${JSON.stringify(login)}`);
+  const key = login.toLowerCase();
+  if (text === null) return { result: "not-vouched" };
+  const list = parseVouchFile(text);
+  if (list.denounced.has(key)) return { result: "denounced" };
+  if (!list.vouched.has(key)) return { result: "not-vouched" };
+  return { result: "removed", text: removeEntries(text, key) };
 }
 
 /**

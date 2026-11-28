@@ -9784,25 +9784,29 @@ var EMPTY_LIST = { vouched: /* @__PURE__ */ new Set(), denounced: /* @__PURE__ *
 function normalizeLogin(login) {
   return login.trim().replace(/^@/, "").toLowerCase();
 }
+function parseEntry(rawLine) {
+  let line = rawLine.trim();
+  if (line === "" || line.startsWith("#")) return null;
+  let denounced = false;
+  if (line.startsWith("-")) {
+    denounced = true;
+    line = line.slice(1).trim();
+  } else if (line.startsWith("+")) {
+    line = line.slice(1).trim();
+  }
+  const handle = line.split(/\s+/, 1)[0] ?? "";
+  const colon = handle.indexOf(":");
+  const platform = colon === -1 ? "github" : handle.slice(0, colon).toLowerCase();
+  const login = normalizeLogin(colon === -1 ? handle : handle.slice(colon + 1));
+  if (login === "" || platform !== "github" && platform !== "github.com") return null;
+  return { login, denounced };
+}
 function parseVouchFile(text) {
   const vouched = /* @__PURE__ */ new Set();
   const denounced = /* @__PURE__ */ new Set();
   for (const rawLine of text.split(/\r?\n/)) {
-    let line = rawLine.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    let isDenounced = false;
-    if (line.startsWith("-")) {
-      isDenounced = true;
-      line = line.slice(1).trim();
-    } else if (line.startsWith("+")) {
-      line = line.slice(1).trim();
-    }
-    const handle = line.split(/\s+/, 1)[0] ?? "";
-    const colon = handle.indexOf(":");
-    const platform = colon === -1 ? "github" : handle.slice(0, colon).toLowerCase();
-    const login = normalizeLogin(colon === -1 ? handle : handle.slice(colon + 1));
-    if (login === "" || platform !== "github" && platform !== "github.com") continue;
-    (isDenounced ? denounced : vouched).add(login);
+    const entry = parseEntry(rawLine);
+    if (entry) (entry.denounced ? denounced : vouched).add(entry.login);
   }
   for (const login of denounced) vouched.delete(login);
   return { vouched, denounced };
@@ -9829,6 +9833,9 @@ function addVouch(text, login) {
   const list = parseVouchFile(text);
   if (list.denounced.has(key)) return { result: "denounced" };
   if (list.vouched.has(key)) return { result: "already-vouched" };
+  return { result: "added", text: insertEntry(text, key, vouchEntry(text, login)) };
+}
+function insertEntry(text, key, entry) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop();
@@ -9845,8 +9852,41 @@ function addVouch(text, login) {
   if (entries.length === 0) at = lines.length;
   else if (sorted && after) at = after.index;
   else at = entries.at(-1).index + 1;
-  lines.splice(at, 0, vouchEntry(text, login));
-  return { result: "added", text: lines.join(eol) + eol };
+  lines.splice(at, 0, entry);
+  return lines.join(eol) + eol;
+}
+function removeEntries(text, key) {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const kept = text.split(/\r?\n/).filter((line) => parseEntry(line)?.login !== key);
+  return kept.join(eol);
+}
+function cleanReason(reason) {
+  if (!reason) return null;
+  const clean = reason.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+  if (clean === "") return null;
+  return clean.length > 200 ? clean.slice(0, 200).trimEnd() : clean;
+}
+function denounceEntry(text, login, reason) {
+  const details = cleanReason(reason);
+  return `-${vouchEntry(text, login)}${details ? ` ${details}` : ""}`;
+}
+function denounce(text, login, reason) {
+  if (!isLogin(login)) throw new Error(`not a GitHub username: ${JSON.stringify(login)}`);
+  const key = login.toLowerCase();
+  if (text === null) return { result: "denounced", text: `${NEW_VOUCH_FILE_HEADER}${denounceEntry(null, login, reason)}
+` };
+  if (parseVouchFile(text).denounced.has(key)) return { result: "already-denounced" };
+  const entry = denounceEntry(text, login, reason);
+  return { result: "denounced", text: insertEntry(removeEntries(text, key), key, entry) };
+}
+function removeVouch(text, login) {
+  if (!isLogin(login)) throw new Error(`not a GitHub username: ${JSON.stringify(login)}`);
+  const key = login.toLowerCase();
+  if (text === null) return { result: "not-vouched" };
+  const list = parseVouchFile(text);
+  if (list.denounced.has(key)) return { result: "denounced" };
+  if (!list.vouched.has(key)) return { result: "not-vouched" };
+  return { result: "removed", text: removeEntries(text, key) };
 }
 function vouchEntry(text, login) {
   const key = login.toLowerCase();
@@ -10727,31 +10767,114 @@ function notSearchable(repo) {
 
 // src/action/vouch.ts
 var NEW_LIST_PATH = ".github/VOUCHED.td";
-function parseVouchCommand(body) {
+var USAGE = {
+  vouch: "`/vouch` takes one GitHub username, like `/vouch @octocat`.",
+  denounce: "`/denounce` takes a GitHub username and an optional reason, like `/denounce @octocat spam pull requests`.",
+  unvouch: "`/unvouch` takes one GitHub username, like `/unvouch @octocat`."
+};
+function parseCommand(body) {
   if (typeof body !== "string") return null;
   const first = (body.split("\n", 1)[0] ?? "").trim();
-  if (first !== "/vouch" && !/^\/vouch[ \t]/.test(first)) return null;
-  const arg = first.slice("/vouch".length).trim();
-  if (arg === "") return { kind: "vouch", target: null };
-  const login = arg.startsWith("@") ? arg.slice(1) : arg;
-  return isLogin(login) ? { kind: "vouch", target: login } : { kind: "invalid" };
+  const match = /^\/(vouch|denounce|unvouch)(?:[ \t]+(.*))?$/.exec(first);
+  if (!match) return null;
+  const verb = match[1];
+  const [word = "", ...rest] = (match[2] ?? "").trim().split(/[ \t]+/);
+  const login = word.startsWith("@") ? word.slice(1) : word;
+  const invalid = { kind: "invalid", verb };
+  if (verb === "denounce") return isLogin(login) ? { kind: "denounce", target: login, reason: cleanReason(rest.join(" ")) } : invalid;
+  if (rest.length > 0) return invalid;
+  if (verb === "vouch" && word === "") return { kind: "vouch", target: null };
+  if (!isLogin(login)) return invalid;
+  return verb === "vouch" ? { kind: "vouch", target: login } : { kind: "unvouch", target: login };
+}
+function changeFor(command2, login, commenter, number) {
+  const by = (verbed) => `@${commenter} ${verbed} @${login} with /${command2.kind} in #${number}.
+`;
+  const code = (s) => `\`${s.replaceAll("`", "'")}\``;
+  switch (command2.kind) {
+    case "vouch":
+      return {
+        verb: "vouch",
+        login,
+        apply: (text) => {
+          const edit = addVouch(text, login);
+          return edit.result === "added" ? { kind: "write", text: edit.text } : { kind: edit.result === "denounced" ? "denounced" : "unchanged" };
+        },
+        what: (text, path, past) => `${past ? "added" : "add"} ${code(vouchEntry(text, login))} to ${code(path)}`,
+        byHand: (text, path) => `add the line ${code(vouchEntry(text, login))} to ${code(path)}`,
+        done: "vouched",
+        unchanged: "already-vouched",
+        unchangedText: "already vouched for",
+        commit: `Vouch for @${login}
+
+${by("vouched for")}`,
+        title: `Vouch for @${login}`,
+        purpose: `to vouch for ${code(login)}`,
+        effect: (text, path) => `adds ${code(vouchEntry(text, login))} to ${code(path)}, so ${code(login)}'s pull requests pass the contributor check`
+      };
+    case "denounce": {
+      const reason = command2.reason;
+      return {
+        verb: "denounce",
+        login,
+        apply: (text) => {
+          const edit = denounce(text, login, reason);
+          return edit.result === "denounced" ? { kind: "write", text: edit.text } : { kind: "unchanged" };
+        },
+        what: (text, path, past) => `${past ? "added" : "add"} ${code(denounceEntry(text, login, reason))} to ${code(path)}`,
+        byHand: (text, path) => `add the line ${code(denounceEntry(text, login, reason))} to ${code(path)} (and remove any line vouching for ${code(login)})`,
+        done: "denounced",
+        unchanged: "already-denounced",
+        unchangedText: "already denounced",
+        commit: `Denounce @${login}
+
+${by("denounced")}`,
+        title: `Denounce @${login}`,
+        purpose: `to denounce ${code(login)}`,
+        effect: (text, path) => `adds ${code(denounceEntry(text, login, reason))} to ${code(path)} (and removes any line vouching for them), so ${code(login)}'s pull requests are handled as denounced (\`on_denounced\`)`
+      };
+    }
+    case "unvouch":
+      return {
+        verb: "unvouch",
+        login,
+        apply: (text) => {
+          const edit = removeVouch(text, login);
+          return edit.result === "removed" ? { kind: "write", text: edit.text } : { kind: edit.result === "denounced" ? "denounced" : "unchanged" };
+        },
+        what: (_text, path, past) => `${past ? "removed" : "remove"} the line vouching for ${code(login)} from ${code(path)}`,
+        byHand: (_text, path) => `remove the line vouching for ${code(login)} from ${code(path)}`,
+        done: "unvouched",
+        unchanged: "not-vouched",
+        unchangedText: "not vouched for",
+        commit: `Remove the vouch for @${login}
+
+${by("removed the vouch for")}`,
+        title: `Remove the vouch for @${login}`,
+        purpose: `to remove the vouch for ${code(login)}`,
+        effect: (_text, path) => `removes the line vouching for ${code(login)} from ${code(path)}, so this list no longer admits them`
+      };
+  }
 }
 async function handleComment(gh, input2) {
   const { repo, event, dryRun } = input2;
   const log = input2.log ?? (() => {
   });
   const warnings = [];
+  let verb = null;
   const done = (outcome, reason, check = null) => {
-    log(`/vouch: ${outcome} (${reason})`);
-    return { outcome, reason, check, warnings };
+    log(`${verb ? `/${verb}` : "Comment"}: ${outcome} (${reason})`);
+    return { verb, outcome, reason, check, warnings };
   };
   if (event.action !== "created") return done("ignored", "only new comments are read, not edited or deleted ones");
-  const command2 = parseVouchCommand(event.comment?.body);
-  if (!command2) return done("ignored", "not a /vouch command");
+  const command2 = parseCommand(event.comment?.body);
+  if (!command2) return done("ignored", "not a /vouch, /denounce or /unvouch command");
+  verb = command2.kind === "invalid" ? command2.verb : command2.kind;
+  const name = `\`/${verb}\``;
   const commenter = event.comment?.user?.login ?? "";
   const commentId = event.comment?.id;
   const number = event.issue?.number;
-  if (!isLogin(commenter) || event.comment?.user?.type === "Bot") return done("ignored", "bots cannot use /vouch");
+  if (!isLogin(commenter) || event.comment?.user?.type === "Bot") return done("ignored", `bots cannot use /${verb}`);
   if (event.sender?.login?.toLowerCase() !== commenter.toLowerCase()) {
     return done("ignored", "the event's sender is not the comment's author");
   }
@@ -10781,13 +10904,13 @@ async function handleComment(gh, input2) {
     return await carryOut(command2);
   } catch (error) {
     const why = oneLine(error.message);
-    await reply(`Something went wrong, and \`/vouch\` may not have finished: ${why}`);
+    await reply(`Something went wrong, and ${name} may not have finished: ${why}`);
     return done("failed", `the command failed: ${why}`);
   }
   async function carryOut(command3) {
     const isPullRequest = event.issue?.pull_request != null;
     if (command3.kind === "invalid") {
-      return refuse("the command does not name one GitHub username", "`/vouch` takes one GitHub username, like `/vouch @octocat`. Nothing was changed.");
+      return refuse(`/${command3.verb} is not followed by what it takes`, `${USAGE[command3.verb]} Nothing was changed.`);
     }
     if (command3.target === null && !isPullRequest) {
       return refuse("bare /vouch on an issue", "On an issue, name the account to vouch for, like `/vouch @octocat`. Nothing was changed.");
@@ -10799,14 +10922,19 @@ async function handleComment(gh, input2) {
     const named = command3.target ?? issueAuthor?.login ?? "";
     if (!isLogin(named)) return refuse("no author to vouch for", "This pull request's author account no longer exists. Nothing was changed.");
     const user = await gh.rest("GET", `/users/${encodeURIComponent(named)}`, void 0, [404]);
+    let login = named;
     if (user.status === 404 || !user.data?.login) {
-      return refuse(`no account named ${named}`, `There is no GitHub account named \`${named}\`. Nothing was changed.`);
+      if (command3.kind !== "unvouch") {
+        return refuse(`no account named ${named}`, `There is no GitHub account named \`${named}\`. Nothing was changed.`);
+      }
+    } else if (user.data.type !== "User" && command3.kind !== "unvouch") {
+      const could = command3.kind === "vouch" ? "vouched for" : "denounced";
+      return refuse(`${named} is not a user account`, `\`${user.data.login}\` is not a personal account (it is a ${String(user.data.type).toLowerCase()}), so it cannot be ${could}. Nothing was changed.`);
+    } else {
+      login = user.data.login;
     }
-    if (user.data.type !== "User") {
-      return refuse(`${named} is not a user account`, `\`${user.data.login}\` is not a personal account (it is a ${String(user.data.type).toLowerCase()}), so it cannot be vouched for. Nothing was changed.`);
-    }
-    const login = user.data.login;
     if (!isLogin(login)) return refuse(`unexpected login ${JSON.stringify(login)}`, "GitHub returned an unexpected username. Nothing was changed.");
+    const change = changeFor(command3, login, commenter, number);
     let rules;
     try {
       rules = await loadRules(gh, repo, input2.configPath);
@@ -10817,23 +10945,19 @@ async function handleComment(gh, input2) {
     if (!rules.config.ownList) {
       return refuse(
         "own_list is none",
-        `This project's rules set \`own_list: none\`, so there is no trust list to add \`${login}\` to. Nothing was changed. To vouch from comments, set \`own_list\` to \`auto\` or a file path in \`${input2.configPath}\`.`
+        `This project's rules set \`own_list: none\`, so there is no trust list to change. Nothing was changed. To use ${name} from comments, set \`own_list\` to \`auto\` or a file path in \`${input2.configPath}\`.`
       );
     }
     const configured = rules.config.ownList.path;
     if (configured !== null && !isSafePath(configured)) {
       return refuse(`own_list path ${JSON.stringify(configured)} is not a plain file path`, `\`own_list\` in \`${input2.configPath}\` is not a plain file path in this repository, so nothing was changed.`);
     }
-    const message = `Vouch for @${login}
-
-@${commenter} vouched for @${login} with /vouch in #${number}.
-`;
     let written = null;
-    let already = null;
+    let unchanged = null;
     let lastError = null;
     let path = configured ?? NEW_LIST_PATH;
-    let line = vouchEntry(null, login);
-    for (let attempt = 1; attempt <= 2 && !written && !already; attempt++) {
+    let listText = null;
+    for (let attempt = 1; attempt <= 2 && !written && !unchanged; attempt++) {
       let current;
       try {
         current = await readList(gh, repo, configured);
@@ -10842,56 +10966,60 @@ async function handleComment(gh, input2) {
         break;
       }
       path = current.path;
-      line = vouchEntry(current.text, login);
-      const edit = addVouch(current.text, login);
-      if (edit.result === "denounced") {
+      listText = current.text;
+      const edit = change.apply(current.text);
+      if (edit.kind === "denounced") {
+        const tried = change.verb === "vouch" ? "does not overturn a denouncement" : "does not lift a denouncement";
+        const want = change.verb === "vouch" ? "If you want to vouch for them" : "To lift it";
         return refuse(
           `${login} is denounced in ${path}`,
-          `\`${login}\` is denounced in \`${path}\`, and \`/vouch\` does not overturn a denouncement. Nothing was changed. If you want to vouch for them, remove their \`-\` line from \`${path}\` on the default branch first.`
+          `\`${login}\` is denounced in \`${path}\`, and ${name} ${tried}. Nothing was changed. ${want}, remove their \`-\` line from \`${path}\` on the default branch first.`
         );
       }
-      if (edit.result === "already-vouched") {
-        already = { path, text: current.text };
+      if (edit.kind === "unchanged") {
+        unchanged = { path, text: current.text };
         break;
       }
       if (dryRun) {
-        log(`Would add ${login} to ${path} (commit "${message.split("\n", 1)[0]}")`);
+        log(`Would ${change.what(current.text, path)} (commit "${change.commit.split("\n", 1)[0]}")`);
         written = { path, text: edit.text };
         break;
       }
-      const put = await writeList(gh, repo, { path, text: edit.text, sha: current.sha, message });
+      const put = await writeList(gh, repo, { path, text: edit.text, sha: current.sha, message: change.commit });
       if (put.ok) written = { path, text: edit.text };
       else {
         lastError = put.error;
         if (isRuleViolation(put.error)) {
           log(`Writing ${path} on the default branch was refused by its rules (${put.error.message}); opening a pull request instead`);
-          return propose(login, path, line, message);
+          return propose(change, path, current.text);
         }
         const conflict = put.error.status === 409 || put.error.status === 422;
         log(`Writing ${path} failed (${put.error.message})${conflict && attempt === 1 ? "; reading it again and retrying once" : ""}`);
         if (!conflict) break;
       }
     }
-    if (!written && !already) {
-      await reply(writeFailureText(line, path, lastError));
-      return done("failed", `could not add ${login} to ${path}: ${lastError?.message ?? "unknown error"}`);
+    if (!written && !unchanged) {
+      await reply(writeFailureText(change, listText, path, lastError));
+      return done("failed", `could not ${change.what(listText, path).replaceAll("`", "")}: ${lastError?.message ?? "unknown error"}`);
     }
-    const result = written ?? already;
+    const result = written ?? unchanged;
     if (!dryRun) {
       try {
         await gh.rest("POST", `/repos/${repo}/issues/comments/${commentId}/reactions`, { content: "+1" });
       } catch (error) {
-        warnings.push(`Could not react to the /vouch comment: ${error.message}`);
+        warnings.push(`Could not react to the /${change.verb} comment: ${error.message}`);
       }
     }
-    const outcome = written ? "vouched" : "already-vouched";
-    const reason = written ? `${dryRun ? "would add" : "added"} ${login} to ${result.path}, at @${commenter}'s request` : `${login} is already vouched for in ${result.path}`;
-    if (!isPullRequest || issueAuthor?.login?.toLowerCase() !== login.toLowerCase()) return done(outcome, reason);
+    const outcome = written ? change.done : change.unchanged;
+    const reason = written ? `${dryRun ? "would " : ""}${change.what(listText, result.path, !dryRun).replaceAll("`", "")}, at @${commenter}'s request` : `${login} is ${change.unchangedText} in ${result.path}`;
+    if (change.verb === "unvouch" || !isPullRequest || issueAuthor?.login?.toLowerCase() !== login.toLowerCase()) {
+      return done(outcome, reason);
+    }
     try {
       const { data } = await gh.rest("GET", `/repos/${repo}/pulls/${number}`);
       const check = await runCheck(gh, {
         pr: pullRequestFromApi(repo, data),
-        trigger: { action: "vouched", sender: commenter },
+        trigger: { action: change.verb === "vouch" ? "vouched" : "denounced", sender: commenter },
         configPath: input2.configPath,
         dryRun,
         ownListText: result.text,
@@ -10899,17 +11027,18 @@ async function handleComment(gh, input2) {
       });
       return done(outcome, `${reason}; check: ${check.status} (${check.reason})`, check);
     } catch (error) {
-      warnings.push(`Vouched, but checking #${number} again failed: ${error.message}`);
+      warnings.push(`Changed the list, but checking #${number} again failed: ${error.message}`);
       return done(outcome, reason);
     }
   }
-  async function propose(login, path, line, message) {
-    const branch = proposalBranch(login);
+  async function propose(change, path, listText) {
+    const { login } = change;
+    const branch = proposalBranch(change.verb, login);
     const lead = "The default branch only takes changes through pull requests";
     const open = await findOpenProposal(gh, repo, branch);
     if (open) {
-      await reply(`${lead}, and #${open} to vouch for \`${login}\` is already open. Merge it to finish.`);
-      return done("proposed", `pull request #${open} to add ${login} to ${path} is already open`);
+      await reply(`${lead}, and #${open} ${change.purpose} is already open. Merge it to finish.`);
+      return done("proposed", `pull request #${open} ${change.purpose.replaceAll("`", "")} is already open`);
     }
     const { data: info } = await gh.rest("GET", `/repos/${repo}`);
     const base = info?.default_branch;
@@ -10920,7 +11049,7 @@ async function handleComment(gh, input2) {
     const created = await gh.rest("POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: head }, [403, 422]);
     const ours = created.status === 201;
     if (created.status === 403) {
-      return cannotPropose(`could not create the branch ${branch}`, restError(created), line, path, "branch");
+      return cannotPropose(`could not create the branch ${branch}`, restError(created), change, listText, path, "branch");
     }
     if (!ours) {
       log(`Branch ${branch} already exists without an open pull request; resetting it to ${base}`);
@@ -10936,24 +11065,25 @@ async function handleComment(gh, input2) {
     };
     try {
       const current = await readList(gh, repo, path, branch);
-      const edit = addVouch(current.text, login);
-      if (edit.result !== "added") {
-        throw new Error(`${path} changed meanwhile (${login} is now ${edit.result === "denounced" ? "denounced" : "already vouched for"} there); comment /vouch again`);
+      const edit = change.apply(current.text);
+      if (edit.kind !== "write") {
+        const now = edit.kind === "denounced" ? "denounced" : change.unchangedText;
+        throw new Error(`${path} changed meanwhile (${login} is now ${now} there); comment /${change.verb} again`);
       }
-      line = vouchEntry(current.text, login);
-      const put = await writeList(gh, repo, { path, text: edit.text, sha: current.sha, message, branch });
+      listText = current.text;
+      const put = await writeList(gh, repo, { path, text: edit.text, sha: current.sha, message: change.commit, branch });
       if (!put.ok) {
         await cleanUp();
-        return cannotPropose(`could not commit to ${branch}`, put.error, line, path, "branch");
+        return cannotPropose(`could not commit to ${branch}`, put.error, change, listText, path, "branch");
       }
-      const body = `@${commenter} asked for this with \`/vouch\` in #${number}. Merging it adds \`${line}\` to \`${path}\`, so \`${login}\`'s pull requests pass the contributor check.
+      const body = `@${commenter} asked for this with \`/${change.verb}\` in #${number}. Merging it ${change.effect(listText, path)}.
 
 This pull request was opened by GitHub Actions, so it does not start other workflows. If required status checks are waiting, push an empty commit to \`${branch}\` or close and reopen this pull request to run them.
 `;
       const pull = await gh.rest(
         "POST",
         `/repos/${repo}/pulls`,
-        { title: `Vouch for @${login}`, head: branch, base, body, maintainer_can_modify: true },
+        { title: change.title, head: branch, base, body, maintainer_can_modify: true },
         [403, 422]
       );
       let opened = pull.status === 201 ? pull.data?.number : void 0;
@@ -10961,29 +11091,31 @@ This pull request was opened by GitHub Actions, so it does not start other workf
       if (typeof opened !== "number") {
         await cleanUp();
         const error = restError(pull);
-        return cannotPropose("could not open a pull request", error, line, path, error.status === 403 ? "pull-request" : "retry");
+        return cannotPropose("could not open a pull request", error, change, listText, path, error.status === 403 ? "pull-request" : "retry");
       }
-      await reply(`${lead}, so I opened #${opened} to add \`${line}\` to \`${path}\`. Merge it to finish.`);
-      return done("proposed", `opened pull request #${opened} to add ${login} to ${path}, since the default branch only takes pull requests`);
+      const what = change.what(listText, path);
+      await reply(`${lead}, so I opened #${opened} to ${what}. Merge it to finish.`);
+      return done("proposed", `opened pull request #${opened} to ${what.replaceAll("`", "")}, since the default branch only takes pull requests`);
     } catch (error) {
       await cleanUp();
       throw error;
     }
   }
-  async function cannotPropose(reason, error, line, path, blocked) {
+  async function cannotPropose(reason, error, change, listText, path, blocked) {
     const hint = {
       "pull-request": `To let it, turn on "Allow GitHub Actions to create and approve pull requests" in the repository's Settings > Actions > General (and in the organization's settings, if it is greyed out there), and give the workflow \`pull-requests: write\`.`,
-      branch: `Check that the workflow has \`contents: write\` and that your rules let it create and push to \`pr-trust/vouch-*\` branches.`,
+      branch: `Check that the workflow has \`contents: write\` and that your rules let it create and push to \`pr-trust/*\` branches.`,
       retry: "Try again later."
     }[blocked];
+    const again = change.verb === "unvouch" ? "" : `, and comment \`/${change.verb}\` again once it is merged`;
     await reply(
-      `The default branch only takes changes through pull requests, and this workflow could not open one (GitHub said: ${error.message}), so nothing was changed. ${hint} Or add the line \`${line}\` to \`${path}\` in a pull request yourself, and comment \`/vouch\` again once it is merged.`
+      `The default branch only takes changes through pull requests, and this workflow could not open one (GitHub said: ${error.message}), so nothing was changed. ${hint} Or ${change.byHand(listText, path)} in a pull request yourself${again}.`
     );
     return done("failed", `${reason}: ${error.message}`);
   }
 }
-function proposalBranch(login) {
-  return `pr-trust/vouch-${login.toLowerCase()}`;
+function proposalBranch(verb, login) {
+  return `pr-trust/${verb}-${login.toLowerCase()}`;
 }
 async function findOpenProposal(gh, repo, branch) {
   const owner = repo.split("/")[0];
@@ -11040,18 +11172,20 @@ function isSafePath(path) {
 function encodePath(path) {
   return path.split("/").map(encodeURIComponent).join("/");
 }
-function writeFailureText(line, path, error) {
+function writeFailureText(change, listText, path, error) {
   const status = error instanceof GitHubError ? error.status : null;
   const said = error ? ` (${status !== null ? "GitHub said" : "error"}: ${oneLine(error.message)})` : "";
-  const what = `Could not add \`${line}\` to \`${path}\`${said}, so nothing was changed.`;
-  const byHand = `add the line \`${line}\` to \`${path}\` on the default branch yourself, then comment \`/vouch\` again to re-run the check.`;
+  const what = change.what(listText, path);
+  const could = `Could not ${what}${said}, so nothing was changed.`;
+  const again = change.verb === "unvouch" ? "." : `, then comment \`/${change.verb}\` again to re-run the check.`;
+  const byHand = `${change.byHand(listText, path)} on the default branch yourself${again}`;
   if (status === 403 || status === 404) {
-    return `${what} The workflow's token cannot write to the repository: give the workflow \`permissions: contents: write\`, or ${byHand}`;
+    return `${could} The workflow's token cannot write to the repository: give the workflow \`permissions: contents: write\`, or ${byHand}`;
   }
   if (status === 409 || status === 422) {
-    return `${what} The list kept changing while it was being written. Try again, or ${byHand}`;
+    return `${could} The list kept changing while it was being written. Try again, or ${byHand}`;
   }
-  return `${what} Try again, or ${byHand}`;
+  return `${could} Try again, or ${byHand}`;
 }
 
 // src/action/main.ts
@@ -11105,13 +11239,13 @@ async function main() {
     for (const warning of [...result2.warnings, ...check?.warnings ?? []]) command("warning", warning);
     if (result2.outcome === "ignored") return 0;
     if (process.env.GITHUB_STEP_SUMMARY) {
-      const lines = [`### /vouch: ${result2.outcome}`, "", result2.reason, ""];
+      const lines = [`### /${result2.verb}: ${result2.outcome}`, "", result2.reason, ""];
       if (check) lines.push(summaryMarkdown(`#${event.issue?.number}`, check));
       import_node_fs.default.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}
 `);
     }
     if (result2.outcome === "failed") {
-      command("error", `/vouch failed: ${result2.reason}`);
+      command("error", `/${result2.verb} failed: ${result2.reason}`);
       return input("fail-on-error") === "true" ? 1 : 0;
     }
     return 0;

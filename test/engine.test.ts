@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ConfigError, DEFAULT_LABELS, describeRule, parseConfig, parseListRef } from "../src/engine/config.ts";
 import { parseDuration, subtractDuration } from "../src/engine/duration.ts";
 import { evaluate, type TrustSources } from "../src/engine/rules.ts";
-import { addVouch, NEW_VOUCH_FILE_HEADER, parseVouchFile } from "../src/engine/vouchfile.ts";
+import { addVouch, cleanReason, denounce, NEW_VOUCH_FILE_HEADER, parseVouchFile, removeVouch } from "../src/engine/vouchfile.ts";
 
 describe("parseVouchFile", () => {
   it("reads vouched and denounced GitHub users, ignoring comments and other platforms", () => {
@@ -57,6 +57,47 @@ describe("addVouch", () => {
     for (const bad of ["", "-x", "a b", "a/../b", "x".repeat(40), "bot[bot]", "a\nb"]) {
       expect(() => addVouch("", bad)).toThrow(/not a GitHub username/);
     }
+  });
+});
+
+describe("denounce", () => {
+  it("replaces vouch lines with one sorted denouncement, leaving other lines alone", () => {
+    const text = "# Our list\n\nalice\nnewbie\n+github:NewBie\ngitlab:newbie\nzed\n";
+    expect(denounce(text, "NewBie", "spam")).toEqual({ result: "denounced", text: "# Our list\n\nalice\ngitlab:newbie\n-newbie spam\nzed\n" });
+    expect(denounce("github:alice\r\ngithub:zed\r\n", "bob", null)).toEqual({ result: "denounced", text: "github:alice\r\n-github:bob\r\ngithub:zed\r\n" });
+    expect(denounce(null, "bob", " a\u0000b \n c ")).toEqual({ result: "denounced", text: `${NEW_VOUCH_FILE_HEADER}-bob a b c\n` });
+  });
+  it("keeps the github: style of a list whose only entry is the one replaced", () => {
+    expect(denounce("github:bob\n", "bob", null)).toEqual({ result: "denounced", text: "-github:bob\n" });
+  });
+  it("leaves an existing denouncement as it is", () => {
+    expect(denounce("-github:bob old\n", "BOB", "new")).toEqual({ result: "already-denounced" });
+  });
+  it("produces a list that reads back as denounced", () => {
+    const { text } = denounce("bob\nzed\n", "bob", "#1 reason with - and : in it") as { text: string };
+    const list = parseVouchFile(text);
+    expect([...list.denounced]).toEqual(["bob"]);
+    expect([...list.vouched]).toEqual(["zed"]);
+  });
+});
+
+describe("removeVouch", () => {
+  it("removes every GitHub line vouching for the login", () => {
+    expect(removeVouch("# list\nalice\nBob\ngithub:bob extra\ngitlab:bob\n", "bob")).toEqual({ result: "removed", text: "# list\nalice\ngitlab:bob\n" });
+    expect(removeVouch("bob\r\nzed\r\n", "bob")).toEqual({ result: "removed", text: "zed\r\n" });
+  });
+  it("does nothing for an unknown login and refuses to lift a denouncement", () => {
+    expect(removeVouch(null, "bob")).toEqual({ result: "not-vouched" });
+    expect(removeVouch("gitlab:bob\n", "bob")).toEqual({ result: "not-vouched" });
+    expect(removeVouch("bob\n-bob spam\n", "bob")).toEqual({ result: "denounced" });
+  });
+});
+
+describe("cleanReason", () => {
+  it("makes one short plain line", () => {
+    expect(cleanReason("  spam\r\n  PRs\u202e ")).toBe("spam PRs");
+    expect(cleanReason(" \t ")).toBeNull();
+    expect(cleanReason("x".repeat(300))).toHaveLength(200);
   });
 });
 

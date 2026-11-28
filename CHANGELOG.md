@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `/denounce @login [reason]` and `/unvouch @login` comment commands, next to `/vouch`, with
+  the same permission check, protected-branch pull request and replies. `/denounce` writes
+  `-login reason` in Vouch's format (replacing any vouch for them) and checks the pull request
+  again when its author is the one denounced, so `on_denounced` applies. `/unvouch` removes
+  the vouch line; it never lifts a denouncement and does not check anything again. New
+  `command` output values: `denounced`, `already-denounced`, `unvouched`, `not-vouched`.
+  Update your workflow's `if:` so these comments start a run (see
+  `examples/workflow-with-vouch.yml`).
+
 ## 0.1.3 (2026-11-28)
 
 - Shorter Action description, as the GitHub Marketplace requires (under 125 characters).

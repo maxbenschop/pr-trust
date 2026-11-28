@@ -4,7 +4,7 @@ name: Contributor trust
 on:
   pull_request_target: # runs from the default branch; never checks out PR code
     types: [opened, reopened]
-  issue_comment: # a maintainer's "/vouch" adds the author to .github/VOUCHED.td
+  issue_comment: # a maintainer's "/vouch", "/denounce" or "/unvouch" edits .github/VOUCHED.td
     types: [created]
   push: # the trust list changed: check open "trust: unknown" pull requests again
     branches: [main]
@@ -24,9 +24,9 @@ on:
         default: false
 
 permissions:
-  contents: write # /vouch commits to .github/VOUCHED.td (or a pr-trust/vouch-* branch); nothing else is written
-  pull-requests: write # labels and comments; /vouch opens a pull request if main only takes pull requests
-  issues: write # create the trust labels; reply to and react on /vouch comments
+  contents: write # the comment commands commit to .github/VOUCHED.td (or a pr-trust/* branch); nothing else is written
+  pull-requests: write # labels and comments; the comment commands open a pull request if main only takes pull requests
+  issues: write # create the trust labels; reply to and react on comment commands
 
 concurrency:
   # Each comment gets its own group, so a busy discussion never cancels a pending check.
@@ -38,7 +38,7 @@ concurrency:
 jobs:
   check:
     # Most comments are not commands; skip those without starting a runner.
-    if: github.event_name != 'issue_comment' || startsWith(github.event.comment.body, '/vouch')
+    if: github.event_name != 'issue_comment' || startsWith(github.event.comment.body, '/vouch') || startsWith(github.event.comment.body, '/denounce') || startsWith(github.event.comment.body, '/unvouch')
     runs-on: ubuntu-latest
     steps:
       # Checks out the default branch, never the pull request's code.

@@ -2,7 +2,8 @@
  * GitHub Action entry point. Reads the event and inputs from the runner's environment,
  * runs the check and reports through outputs, annotations and the job summary.
  * Inputs: github-token, config, dry-run, pr-number, as-author, fail-on-error, validate.
- * On an `issue_comment` event it handles the `/vouch` command instead (see vouch.ts), and
+ * On an `issue_comment` event it handles the `/vouch`, `/denounce` and `/unvouch` commands
+ * instead (see vouch.ts), and
  * on a `push` that changed the trust list it checks waiting pull requests again (recheck.ts).
  * With the `validate` input it only checks a rules file and changes nothing (validate.ts).
  */
@@ -71,12 +72,12 @@ async function main(): Promise<number> {
     for (const warning of [...result.warnings, ...(check?.warnings ?? [])]) command("warning", warning);
     if (result.outcome === "ignored") return 0;
     if (process.env.GITHUB_STEP_SUMMARY) {
-      const lines = [`### /vouch: ${result.outcome}`, "", result.reason, ""];
+      const lines = [`### /${result.verb}: ${result.outcome}`, "", result.reason, ""];
       if (check) lines.push(summaryMarkdown(`#${event.issue?.number}`, check));
       fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
     }
     if (result.outcome === "failed") {
-      command("error", `/vouch failed: ${result.reason}`);
+      command("error", `/${result.verb} failed: ${result.reason}`);
       return input("fail-on-error") === "true" ? 1 : 0;
     }
     return 0;

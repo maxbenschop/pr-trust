@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { asAuthor, COMMENT_MARKER, DEFAULT_MESSAGE, describeWaysToPass, planActions, renderMessage, runCheck, type PullRequestInfo } from "../src/action/check.ts";
 import { FALLBACK_MAX_PAGES } from "../src/action/live.ts";
 import { summaryMarkdown } from "../src/action/report.ts";
-import { handleComment, isRuleViolation, oneLine, parseVouchCommand, type CommentEvent } from "../src/action/vouch.ts";
+import { handleComment, isRuleViolation, oneLine, parseCommand, type CommentEvent } from "../src/action/vouch.ts";
 import { handlePush, pushTouches, type PushEvent } from "../src/action/recheck.ts";
 import { NEW_VOUCH_FILE_HEADER } from "../src/engine/vouchfile.ts";
 import { parseConfig } from "../src/engine/config.ts";
@@ -568,12 +568,12 @@ describe("asAuthor", () => {
   });
 });
 
-describe("parseVouchCommand", () => {
+describe("parseCommand", () => {
   it("accepts /vouch, /vouch @login and /vouch login on the first line", () => {
-    expect(parseVouchCommand("/vouch")).toEqual({ kind: "vouch", target: null });
-    expect(parseVouchCommand("  /vouch  \r\nthanks for the fix")).toEqual({ kind: "vouch", target: null });
-    expect(parseVouchCommand("/vouch @Octo-Cat")).toEqual({ kind: "vouch", target: "Octo-Cat" });
-    expect(parseVouchCommand("/vouch\toctocat\n\nmore text")).toEqual({ kind: "vouch", target: "octocat" });
+    expect(parseCommand("/vouch")).toEqual({ kind: "vouch", target: null });
+    expect(parseCommand("  /vouch  \r\nthanks for the fix")).toEqual({ kind: "vouch", target: null });
+    expect(parseCommand("/vouch @Octo-Cat")).toEqual({ kind: "vouch", target: "Octo-Cat" });
+    expect(parseCommand("/vouch\toctocat\n\nmore text")).toEqual({ kind: "vouch", target: "octocat" });
   });
 
   it("ignores everything else", () => {
@@ -581,7 +581,7 @@ describe("parseVouchCommand", () => {
       "", "vouch", "/Vouch", "/vouched", "/vouch@octocat", "lgtm\n/vouch", "\n/vouch",
       "> /vouch", "`/vouch`", "please /vouch", undefined, null, 42,
     ]) {
-      expect(parseVouchCommand(body)).toBeNull();
+      expect(parseCommand(body)).toBeNull();
     }
   });
 
@@ -590,8 +590,28 @@ describe("parseVouchCommand", () => {
       "/vouch @", "/vouch @@octocat", "/vouch octocat please", "/vouch @a @b", "/vouch -octocat",
       "/vouch ../../etc", "/vouch a/b", "/vouch $(rm -rf /)", "/vouch renovate[bot]", `/vouch ${"x".repeat(40)}`,
     ]) {
-      expect(parseVouchCommand(body)).toEqual({ kind: "invalid" });
+      expect(parseCommand(body)).toEqual({ kind: "invalid", verb: "vouch" });
     }
+  });
+});
+
+describe("parseCommand for /denounce and /unvouch", () => {
+  it("reads /denounce @login and an optional reason", () => {
+    expect(parseCommand("/denounce @Spammer")).toEqual({ kind: "denounce", target: "Spammer", reason: null });
+    expect(parseCommand("/denounce spammer  posts AI slop\t PRs\nmore")).toEqual({ kind: "denounce", target: "spammer", reason: "posts AI slop PRs" });
+  });
+  it("reads /unvouch @login", () => {
+    expect(parseCommand("/unvouch @octocat")).toEqual({ kind: "unvouch", target: "octocat" });
+    expect(parseCommand("/unvouch\toctocat")).toEqual({ kind: "unvouch", target: "octocat" });
+  });
+  it("needs a username, and only one for /unvouch", () => {
+    for (const [body, verb] of [
+      ["/denounce", "denounce"], ["/denounce @", "denounce"], ["/denounce ../x reason", "denounce"],
+      ["/unvouch", "unvouch"], ["/unvouch a b", "unvouch"], ["/unvouch @@a", "unvouch"],
+    ] as const) {
+      expect(parseCommand(body)).toEqual({ kind: "invalid", verb });
+    }
+    for (const body of ["/denounced @a", "/unvouched a", "/Denounce a", "> /unvouch a"]) expect(parseCommand(body)).toBeNull();
   });
 });
 
@@ -622,7 +642,7 @@ describe("handleComment", () => {
   it("ignores ordinary comments without a single API call", async () => {
     const { gh, calls, graphqlCalls } = world();
     for (const body of ["Looks good!", "lgtm", "/vouchsafe", "> /vouch"]) {
-      expect(await run(gh, event({ body }))).toMatchObject({ outcome: "ignored", reason: "not a /vouch command" });
+      expect(await run(gh, event({ body }))).toMatchObject({ outcome: "ignored", reason: "not a /vouch, /denounce or /unvouch command" });
     }
     expect(await run(gh, event({ action: "edited" }))).toMatchObject({ outcome: "ignored" });
     expect(calls).toEqual([]);
@@ -838,10 +858,111 @@ describe("handleComment", () => {
     expect(oneLine("a `b`\nc")).toBe("a 'b'. c");
   });
 
+  describe("/denounce", () => {
+    it("replaces the vouch with a denouncement and checks the PR again, so on_denounced applies", async () => {
+      const { gh, calls, files, writes } = world({
+        users: { NewBie: "User" },
+        files: { "me/repo:.github/trust.yml": "own_list: auto\non_denounced: close\n", "me/repo:.github/VOUCHED.td": "alice\nnewbie\nzed\n" },
+        staleReads: true,
+      });
+      const result = await run(gh, event({ body: "/denounce @newbie spam `PRs`" }));
+      expect(result).toMatchObject({ verb: "denounce", outcome: "denounced" });
+      expect(files["me/repo:.github/VOUCHED.td"]).toBe("alice\n-newbie spam `PRs`\nzed\n");
+      expect((calls.find((c) => c.method === "PUT")!.body as { message: string }).message).toBe(
+        "Denounce @NewBie\n\n@maint denounced @NewBie with /denounce in #7.\n",
+      );
+      expect(result.check?.status).toBe("denounced");
+      expect(writes()).toContain("PATCH /pulls/7");
+      expect(replies(calls).every((r) => !r.startsWith("@maint"))).toBe(true);
+    });
+
+    it("writes nothing for someone already denounced, but still checks the PR again", async () => {
+      const { gh, writes } = world({ users: { NewBie: "User" }, files: { "me/repo:.github/VOUCHED.td": "-newbie old reason\n" } });
+      const result = await run(gh, event({ body: "/denounce @newbie new reason" }));
+      expect(result.outcome).toBe("already-denounced");
+      expect(result.check?.status).toBe("denounced");
+      expect(writes().filter((w) => w.startsWith("PUT"))).toEqual([]);
+    });
+
+    it("denounces a named account from an issue without checking anything again", async () => {
+      const { gh, calls, files } = world({ users: { Octocat: "User" }, files: { "me/repo:.github/VOUCHED.td": "github:alice\n" } });
+      expect(await run(gh, event({ body: "/denounce octocat", on: "issue" }))).toMatchObject({ outcome: "denounced", check: null });
+      expect(files["me/repo:.github/VOUCHED.td"]).toBe("github:alice\n-github:octocat\n");
+      expect(calls.some((c) => c.path.includes("/pulls/"))).toBe(false);
+    });
+
+    it("refuses usage errors, unknown accounts and organisations", async () => {
+      const cases: [CommentEvent, string][] = [
+        [event({ body: "/denounce" }), "`/denounce` takes a GitHub username and an optional reason"],
+        [event({ body: "/denounce @ghost-user" }), "There is no GitHub account named `ghost-user`"],
+        [event({ body: "/denounce some-org spam" }), "so it cannot be denounced"],
+      ];
+      for (const [e, text] of cases) {
+        const { gh, calls, writes } = world();
+        expect((await run(gh, e)).outcome).toBe("refused");
+        expect(writes()).toEqual(["POST /issues/7/comments"]);
+        expect(replies(calls)[0]).toContain(text);
+      }
+    });
+
+    it("opens a pull request on a protected default branch", async () => {
+      const { gh, calls, files } = world({ users: { NewBie: "User" }, protectedDefault: true, files: { "me/repo:.github/VOUCHED.td": "newbie\n" } });
+      expect((await run(gh, event({ body: "/denounce @newbie spam" }))).outcome).toBe("proposed");
+      expect(files["me/repo@pr-trust/denounce-newbie:.github/VOUCHED.td"]).toBe("-newbie spam\n");
+      const pull = calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls"))!.body as { title: string; body: string };
+      expect(pull.title).toBe("Denounce @NewBie");
+      expect(pull.body).toContain("`on_denounced`");
+      expect(replies(calls)[0]).toContain("so I opened #50 to add `-newbie spam` to `.github/VOUCHED.td`");
+    });
+
+    it("suggests the exact line when it cannot write", async () => {
+      const { gh, calls } = world({ users: { NewBie: "User" }, putStatus: 403 });
+      expect((await run(gh, event({ body: "/denounce @newbie spam" }))).outcome).toBe("failed");
+      expect(replies(calls)[0]).toContain("add the line `-newbie spam` to `.github/VOUCHED.td` (and remove any line vouching for `NewBie`)");
+      expect(replies(calls)[0]).toContain("comment `/denounce` again");
+    });
+  });
+
+  describe("/unvouch", () => {
+    it("removes the vouch, reacts, and leaves the PR alone", async () => {
+      const { gh, calls, files, writes } = world({ users: { NewBie: "User" }, files: { "me/repo:.github/VOUCHED.td": "# ours\nalice\ngithub:NewBie\nzed\n" } });
+      const result = await run(gh, event({ body: "/unvouch @newbie" }));
+      expect(result).toMatchObject({ verb: "unvouch", outcome: "unvouched", check: null });
+      expect(files["me/repo:.github/VOUCHED.td"]).toBe("# ours\nalice\nzed\n");
+      expect((calls.find((c) => c.method === "PUT")!.body as { message: string }).message).toBe(
+        "Remove the vouch for @NewBie\n\n@maint removed the vouch for @NewBie with /unvouch in #7.\n",
+      );
+      expect(writes()).toEqual(["PUT /contents/.github/VOUCHED.td", "POST /issues/comments/99/reactions"]);
+    });
+
+    it("works for an account that no longer exists", async () => {
+      const { gh, files } = world({ files: { "me/repo:.github/VOUCHED.td": "gone-user\nzed\n" } });
+      expect((await run(gh, event({ body: "/unvouch gone-user" }))).outcome).toBe("unvouched");
+      expect(files["me/repo:.github/VOUCHED.td"]).toBe("zed\n");
+    });
+
+    it("writes nothing for someone not vouched for, and never lifts a denouncement", async () => {
+      const none = world({ users: { NewBie: "User" }, files: { "me/repo:.github/VOUCHED.td": "alice\n" } });
+      expect((await run(none.gh, event({ body: "/unvouch newbie" }))).outcome).toBe("not-vouched");
+      expect(none.writes()).toEqual(["POST /issues/comments/99/reactions"]);
+
+      const denounced = world({ users: { NewBie: "User" }, files: { "me/repo:.github/VOUCHED.td": "-newbie spam\n" } });
+      expect((await run(denounced.gh, event({ body: "/unvouch newbie" }))).outcome).toBe("refused");
+      expect(denounced.writes()).toEqual(["POST /issues/7/comments"]);
+      expect(replies(denounced.calls)[0]).toContain("`/unvouch` does not lift a denouncement");
+    });
+
+    it("refuses without a username", async () => {
+      const { gh, calls } = world();
+      expect((await run(gh, event({ body: "/unvouch" }))).outcome).toBe("refused");
+      expect(replies(calls)[0]).toContain("`/unvouch` takes one GitHub username");
+    });
+  });
+
   it("writes nothing in a dry run", async () => {
     const { gh, writes } = world();
     const result = await run(gh, event(), true);
-    expect(result).toMatchObject({ outcome: "vouched", reason: expect.stringContaining("would add NewBie") });
+    expect(result).toMatchObject({ outcome: "vouched", reason: expect.stringContaining("would add newbie to .github/VOUCHED.td") });
     expect(result.check?.status).toBe("admitted");
     expect(writes()).toEqual([]);
   });

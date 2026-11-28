@@ -1,12 +1,14 @@
 # Vouching
 
-A maintainer can admit an author without leaving the pull request, and pull requests
-labelled "unknown" can be checked again when your list changes. Both are opt-in.
+A maintainer can admit, denounce or stop vouching for an author without leaving the pull
+request, and pull requests labelled "unknown" can be checked again when your list changes.
+Both are opt-in.
 
 ## Vouching from a pull request
 
 Optionally, a maintainer can admit an author without leaving the pull request by
-commenting `/vouch`. The command only exists if your workflow also runs on new comments
+commenting `/vouch`. The commands (`/vouch`, and [`/denounce` and `/unvouch`](#denouncing-and-removing-a-vouch))
+only exist if your workflow also runs on new comments
 ([full example](../examples/workflow-with-vouch.yml)):
 
 ```yaml
@@ -16,13 +18,17 @@ on:
   issue_comment:
     types: [created]
 permissions:
-  contents: write        # /vouch commits to your trust list
+  contents: write        # the commands commit to your trust list
   pull-requests: write
   issues: write          # reply to and react on comments on issues
 jobs:
   check:
     # Most comments are not commands; skip those without starting a runner.
-    if: github.event_name != 'issue_comment' || startsWith(github.event.comment.body, '/vouch')
+    if: >-
+      github.event_name != 'issue_comment' ||
+      startsWith(github.event.comment.body, '/vouch') ||
+      startsWith(github.event.comment.body, '/denounce') ||
+      startsWith(github.event.comment.body, '/unvouch')
     runs-on: ubuntu-latest
     steps:
       - uses: maxbenschop/pr-trust@7ba270aa66f83cf1a9c882e85d090c5e8fa8aa74 # v0.1.3
@@ -46,7 +52,7 @@ jobs:
 ### Protected default branches
 
 If branch protection or a ruleset says changes to the default branch must go through a pull
-request, `/vouch` opens one instead: it commits the same one-line change to a branch named
+request, `/vouch` (and `/denounce` or `/unvouch`) opens one instead: it commits the same one-line change to a branch named
 `pr-trust/vouch-<login>`, opens a pull request titled "Vouch for @login" that says who asked
 for it and where, and replies with a link: merge it to finish. If a pull request for that
 account is already open, it links that one rather than opening a second. A leftover
@@ -65,6 +71,32 @@ empty commit is enough) or closes and reopens the pull request.
 
 Once it is merged, the pull request you commented on is checked again only if the workflow
 also runs on pushes to the list (next section); otherwise comment `/vouch` again.
+
+## Denouncing and removing a vouch
+
+Two more commands work the same way as `/vouch`: the same people can use them, on a pull
+request or an issue, and only the first line of a new comment counts. Both must name the
+account.
+
+- `/denounce @login [reason]` denounces the account in your own list, in Vouch's format:
+  `-login reason` (with the `github:` prefix if your list writes every entry that way). Any
+  line vouching for them is removed in the same commit, as Vouch's `vouch denounce` does. The
+  reason is optional and kept to one line of plain text, at most 200 characters. If the
+  account is the author of the pull request you commented on, that pull request is checked
+  again, so it gets the denounced label and `on_denounced` applies (with `on_denounced:
+  close`, it is closed). Someone already denounced is left as they are, reason and all, and
+  the pull request is still checked again.
+- `/unvouch @login` removes the lines vouching for the account. Nothing is written if they are
+  not vouched for. It does not check any pull request again, so labels already given stay
+  until the next check; it works for accounts that no longer exist.
+- Neither lifts a denouncement: `/unvouch` on a denounced account, like `/vouch`, replies that
+  you have to remove their `-` line from the list by hand.
+
+On a default branch that only takes pull requests, both open a pull request as described
+below, on `pr-trust/denounce-<login>` or `pr-trust/unvouch-<login>`.
+
+Workflows written for `/vouch` alone only start on comments beginning with `/vouch`; add the
+two other `startsWith` conditions above to use these commands.
 
 ## Checking again when the list changes
 

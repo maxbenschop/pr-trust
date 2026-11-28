@@ -64,7 +64,7 @@ On the website, or as Markdown in [`docs/`](docs/):
 |---|---|
 | [Getting started](https://maxbenschop.github.io/pr-trust/docs/getting-started/) | Install, what happens on each pull request, using it with Vouch |
 | [Rules](https://maxbenschop.github.io/pr-trust/docs/rules/) | Every key in `.github/trust.yml`, and checking the file before merging |
-| [Vouching](https://maxbenschop.github.io/pr-trust/docs/vouching/) | The `/vouch` comment, protected branches, checking again when your list changes |
+| [Vouching](https://maxbenschop.github.io/pr-trust/docs/vouching/) | The `/vouch`, `/denounce` and `/unvouch` comments, protected branches, checking again when your list changes |
 | [Action reference](https://maxbenschop.github.io/pr-trust/docs/action/) | Inputs, outputs and permissions |
 | [Command line](https://maxbenschop.github.io/pr-trust/docs/command-line/) | `check`, `backtest`, `validate`, and reading a backtest |
 | [GitHub Enterprise](https://maxbenschop.github.io/pr-trust/docs/enterprise/) | Enterprise Server and `ghe.com` |

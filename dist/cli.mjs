@@ -9472,25 +9472,29 @@ var require_picomatch2 = __commonJS({
 function normalizeLogin(login) {
   return login.trim().replace(/^@/, "").toLowerCase();
 }
+function parseEntry(rawLine) {
+  let line = rawLine.trim();
+  if (line === "" || line.startsWith("#")) return null;
+  let denounced = false;
+  if (line.startsWith("-")) {
+    denounced = true;
+    line = line.slice(1).trim();
+  } else if (line.startsWith("+")) {
+    line = line.slice(1).trim();
+  }
+  const handle = line.split(/\s+/, 1)[0] ?? "";
+  const colon = handle.indexOf(":");
+  const platform = colon === -1 ? "github" : handle.slice(0, colon).toLowerCase();
+  const login = normalizeLogin(colon === -1 ? handle : handle.slice(colon + 1));
+  if (login === "" || platform !== "github" && platform !== "github.com") return null;
+  return { login, denounced };
+}
 function parseVouchFile(text) {
   const vouched = /* @__PURE__ */ new Set();
   const denounced = /* @__PURE__ */ new Set();
   for (const rawLine of text.split(/\r?\n/)) {
-    let line = rawLine.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    let isDenounced = false;
-    if (line.startsWith("-")) {
-      isDenounced = true;
-      line = line.slice(1).trim();
-    } else if (line.startsWith("+")) {
-      line = line.slice(1).trim();
-    }
-    const handle = line.split(/\s+/, 1)[0] ?? "";
-    const colon = handle.indexOf(":");
-    const platform = colon === -1 ? "github" : handle.slice(0, colon).toLowerCase();
-    const login = normalizeLogin(colon === -1 ? handle : handle.slice(colon + 1));
-    if (login === "" || platform !== "github" && platform !== "github.com") continue;
-    (isDenounced ? denounced : vouched).add(login);
+    const entry = parseEntry(rawLine);
+    if (entry) (entry.denounced ? denounced : vouched).add(entry.login);
   }
   for (const login of denounced) vouched.delete(login);
   return { vouched, denounced };

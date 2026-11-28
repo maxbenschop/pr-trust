@@ -16,22 +16,25 @@ It never checks out, builds or runs code from the pull request, and sends nothin
 except GitHub's API. It has no server of its own. It never pushes commits, except the one
 kind described next, and only if you turn it on.
 
-## The `/vouch` command
+## The comment commands
 
 If your workflow also runs on `issue_comment`, a maintainer can comment `/vouch` to add an
-account to your trust list. That needs `contents: write` on the token (and `issues: write`
+account to your trust list, `/denounce` to denounce one, or `/unvouch` to remove a vouch. That needs `contents: write` on the token (and `issues: write`
 to reply on issues). With it, the Action additionally:
 
 - checks the commenter's permission on your repository with the collaborator permission API
   (`author_association` is never trusted for this); only `admin`, `maintain` and `write`
   may use the command, and bot accounts never can;
-- looks up the account to vouch for, which must be an existing personal GitHub account;
+- looks up the account named, which must be an existing personal GitHub account (for
+  `/unvouch`, an account that no longer exists can still be removed from the list);
 - writes **one file**: your own trust list on the default branch (the path `own_list`
-  resolves to, or a new `.github/VOUCHED.td`), through the Contents API. Each commit adds
-  exactly one line, a GitHub login, which can only contain letters, digits and hyphens. It
-  never removes or changes a line, so it cannot lift a denouncement;
+  resolves to, or a new `.github/VOUCHED.td`), through the Contents API. A `/vouch` commit
+  adds exactly one line, a GitHub login, which can only contain letters, digits and hyphens.
+  A `/denounce` commit adds one `-login reason` line and removes the lines vouching for that
+  login; a `/unvouch` commit only removes the lines vouching for it. No command removes or
+  changes a denouncement;
 - if the default branch's protection or rules refuse that commit, makes the same one-line
-  commit on a branch named `pr-trust/vouch-<login>` instead (creating it from the default
+  commit on a branch named `pr-trust/<command>-<login>` instead (creating it from the default
   branch, or resetting a leftover one that no open pull request uses) and opens **one pull
   request** from it to the default branch, or links the one already open. Nothing reaches
   the default branch until a maintainer merges it. If the pull request cannot be opened, the
@@ -43,7 +46,9 @@ to reply on issues). With it, the Action additionally:
 
 The comment body is treated as hostile: only its first line is read, it must match the
 command exactly, and nothing from it reaches a file, branch name, API path, pull request,
-reply or shell except a login that has passed the check above. A failed `/vouch` never
+reply or shell except a login that has passed the check above, and a `/denounce` reason
+(from a maintainer), which only reaches the list, its pull request and replies after being
+cut to one line of at most 200 characters with control characters removed. A failed command never
 changes the pull request or issue it was posted on. Comments from anyone without write access get no reply, so
 the command cannot be used to make the bot post. Edited comments are ignored. The
 `issue_comment` trigger, like `pull_request_target`, runs the workflow from your default
