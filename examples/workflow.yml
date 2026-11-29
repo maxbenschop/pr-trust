@@ -3,7 +3,7 @@ name: Contributor trust
 
 on:
   pull_request_target: # runs with write access even for PRs from forks; never checks out PR code
-    types: [opened, reopened]
+    types: [opened, reopened, ready_for_review] # ready_for_review: for drafts: skip in trust.yml
 
 permissions:
   contents: read
@@ -14,4 +14,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Pin to a release commit; replace the hash with the release you use.
+      # drafts: skip and ready_for_review need the release after v0.1.3.
       - uses: maxbenschop/pr-trust@7ba270aa66f83cf1a9c882e85d090c5e8fa8aa74 # v0.1.3

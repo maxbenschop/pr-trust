@@ -16,6 +16,8 @@ export type PullRequestInfo = {
   state: string;
   labels: string[];
   changedFiles: number;
+  /** A draft pull request; absent counts as not a draft. */
+  draft?: boolean;
 };
 
 /** The event that started the check: used to respect a maintainer reopening a PR. */
@@ -72,6 +74,7 @@ export function pullRequestFromApi(repo: string, pr: Record<string, any>): PullR
     state: String(pr.state ?? "open"),
     labels: Array.isArray(pr.labels) ? pr.labels.map((l: { name: string }) => l.name) : [],
     changedFiles: Number(pr.changed_files ?? 0),
+    draft: pr.draft === true,
   };
 }
 
@@ -116,6 +119,8 @@ export async function runCheck(gh: GitHubClient, input: CheckInput): Promise<Che
     if (configSource.startsWith("built-in")) {
       warnings.push(`No rules found at ${input.configPath} on the default branch; using the built-in defaults.`);
     }
+    const draftSkip = skipForDraft(config, pr, input.trigger);
+    if (draftSkip) return skipped(draftSkip);
 
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
     const sources = liveSources(gh, {
@@ -159,6 +164,27 @@ export async function runCheck(gh: GitHubClient, input: CheckInput): Promise<Che
     }
     return { status: "error", reason, rule: null, actions, warnings, configSource, applied: !dryRun };
   }
+}
+
+/**
+ * Why `drafts` leaves this check out, or null to check. With `drafts: skip`, a draft is
+ * checked when it is marked ready for review. A PR that already carries a result label was
+ * checked before (before it became a draft, or under `drafts: check`), so it is never
+ * skipped as a draft, and marking it ready does not check it a second time: that would undo
+ * a maintainer reopening it. Without result labels (all turned off) that history is unknown.
+ */
+export function skipForDraft(config: TrustConfig, pr: PullRequestInfo, trigger: Trigger): string | null {
+  const ours = new Set(Object.values(config.labels).filter((l) => l !== ""));
+  const checkedBefore = pr.labels.some((l) => ours.has(l));
+  if (trigger.action === "ready_for_review") {
+    if (config.drafts === "check") return "it was checked when it was opened (drafts: check)";
+    if (checkedBefore) return "it was checked before it became a draft";
+    return null;
+  }
+  if (pr.draft && config.drafts === "skip" && !checkedBefore) {
+    return "the pull request is a draft; it is checked when it is marked ready for review (drafts: skip)";
+  }
+  return null;
 }
 
 async function hasWriteAccess(gh: GitHubClient, pr: PullRequestInfo): Promise<boolean> {

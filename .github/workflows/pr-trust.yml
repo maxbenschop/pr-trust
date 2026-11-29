@@ -3,7 +3,7 @@ name: Contributor trust
 
 on:
   pull_request_target: # runs from the default branch; never checks out PR code
-    types: [opened, reopened]
+    types: [opened, reopened, ready_for_review] # ready_for_review: checks drafts under drafts: skip
   issue_comment: # a maintainer's "/vouch", "/denounce" or "/unvouch" edits .github/VOUCHED.td
     types: [created]
   push: # the trust list changed: check open "trust: unknown" pull requests again

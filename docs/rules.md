@@ -15,6 +15,7 @@ All keys are optional. See [`examples/trust.yml`](../examples/trust.yml) for a c
 | `exempt_paths` | none | Glob patterns. A PR that changes only matching files skips the check. |
 | `on_unknown` | `label` | `label` or `close`. |
 | `on_denounced` | `close` | `label` or `close`. |
+| `drafts` | `check` | `check` checks draft PRs like any other, when they are opened. `skip` leaves drafts alone (status `skipped`) and checks them when they are marked ready for review; add `ready_for_review` to your workflow's `pull_request_target` types (see [Draft pull requests](getting-started.md#draft-pull-requests)). |
 | `comment` | `unknown` | Comment on PRs from unadmitted authors (`unknown`), or only when closing (`never`). |
 | `message_file` | built-in | Markdown file on your default branch with the comment text. Placeholders: `{author}`, `{reason}`, `{repo}`, `{next}`, `{rules}` (your rules as a list). See [`examples/trust-message.md`](../examples/trust-message.md). |
 | `labels` | `trust: admitted`, `trust: unknown`, `trust: denounced`, `trust: check failed` | Label names for `admitted`, `unknown`, `denounced` and `error`; `""` turns one off. |

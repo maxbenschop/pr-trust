@@ -9242,7 +9242,8 @@ var CONFIG_KEYS = [
   "on_denounced",
   "comment",
   "message_file",
-  "labels"
+  "labels",
+  "drafts"
 ];
 var MERGED_KEYS = ["repo", "min", "within"];
 var RULE_KINDS = ["list", "merged", "org_member"];
@@ -9282,6 +9283,7 @@ function validateConfig(raw) {
   const onUnknown = parseChoice(raw, "on_unknown", ["label", "close"], "label", problems);
   const onDenounced = parseChoice(raw, "on_denounced", ["label", "close"], "close", problems);
   const comment = parseChoice(raw, "comment", ["unknown", "never"], "unknown", problems);
+  const drafts = parseChoice(raw, "drafts", ["check", "skip"], "check", problems);
   let messageFile = null;
   if (raw.message_file !== void 0) {
     if (typeof raw.message_file === "string" && raw.message_file.trim() !== "") messageFile = raw.message_file.trim();
@@ -9302,7 +9304,7 @@ function validateConfig(raw) {
     }
   }
   if (problems.length > 0) throw new ConfigError(problems.list);
-  return { ownList, admit, minAccountAge, exemptPaths, onUnknown, onDenounced, comment, messageFile, labels };
+  return { ownList, admit, minAccountAge, exemptPaths, onUnknown, onDenounced, comment, messageFile, labels, drafts };
 }
 function parseChoice(raw, key, choices, fallback, problems) {
   const value = raw[key];
@@ -10218,7 +10220,8 @@ function pullRequestFromApi(repo, pr) {
     association: String(pr.author_association ?? "NONE"),
     state: String(pr.state ?? "open"),
     labels: Array.isArray(pr.labels) ? pr.labels.map((l) => l.name) : [],
-    changedFiles: Number(pr.changed_files ?? 0)
+    changedFiles: Number(pr.changed_files ?? 0),
+    draft: pr.draft === true
   };
 }
 function isBotAccount(login, type) {
@@ -10254,6 +10257,8 @@ async function runCheck(gh, input2) {
     if (configSource.startsWith("built-in")) {
       warnings.push(`No rules found at ${input2.configPath} on the default branch; using the built-in defaults.`);
     }
+    const draftSkip = skipForDraft(config, pr, input2.trigger);
+    if (draftSkip) return skipped(draftSkip);
     const changedPaths = config.exemptPaths.length > 0 ? await changedFiles(gh, pr) : null;
     const sources = liveSources(gh, {
       repo: pr.repo,
@@ -10293,6 +10298,19 @@ async function runCheck(gh, input2) {
     }
     return { status: "error", reason, rule: null, actions, warnings, configSource, applied: !dryRun };
   }
+}
+function skipForDraft(config, pr, trigger) {
+  const ours = new Set(Object.values(config.labels).filter((l) => l !== ""));
+  const checkedBefore = pr.labels.some((l) => ours.has(l));
+  if (trigger.action === "ready_for_review") {
+    if (config.drafts === "check") return "it was checked when it was opened (drafts: check)";
+    if (checkedBefore) return "it was checked before it became a draft";
+    return null;
+  }
+  if (pr.draft && config.drafts === "skip" && !checkedBefore) {
+    return "the pull request is a draft; it is checked when it is marked ready for review (drafts: skip)";
+  }
+  return null;
 }
 async function hasWriteAccess(gh, pr) {
   const { status, data } = await gh.rest(

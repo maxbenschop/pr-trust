@@ -47,7 +47,8 @@ files on your default branch.
 
 1. The workflow starts when a PR is opened or reopened. It runs with your repository's
    token and never checks out or runs the PR's code.
-2. PRs that are closed, opened by bots, or opened by people with write access are skipped.
+2. PRs that are closed, opened by bots, or opened by people with write access are skipped,
+   and so are drafts under [`drafts: skip`](#draft-pull-requests).
 3. The rules are read from your default branch, so a PR cannot change the rules that judge it.
    Without a rules file, the built-in defaults apply (your own Vouch list, or one earlier
    merged PR here) and a warning says so.
@@ -66,6 +67,26 @@ files on your default branch.
    closed again.
 8. If the check itself fails (GitHub down, broken rules file), the PR gets a
    "trust: check failed" label and is **never closed**.
+
+## Draft pull requests
+
+By default a draft is checked the moment it is opened, so its author may get a comment, or
+see it closed, before they have asked anyone to look at it. To wait until they mark it ready
+for review, set `drafts: skip` in `.github/trust.yml` and add `ready_for_review` to the
+workflow's trigger:
+
+```yaml
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+```
+
+- A draft is then skipped (no label, no comment) and checked when it is marked ready.
+- A pull request that already has a result label was checked before it became a draft, so it
+  is checked like any other (for example when your trust list changes), and marking it ready
+  does not check it a second time. A maintainer's reopening therefore still holds.
+- With `drafts: check` (the default), `ready_for_review` never starts a second check, so
+  having it in the workflow is harmless.
 
 ## Trust lists
 

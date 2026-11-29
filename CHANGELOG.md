@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `drafts: skip` in `.github/trust.yml` leaves draft pull requests alone (status `skipped`)
+  and checks them when they are marked ready for review; the default, `drafts: check`, keeps
+  today's behaviour. Add `ready_for_review` to your workflow's `pull_request_target` types
+  (the examples now have it). A `ready_for_review` event never checks a pull request twice:
+  under `drafts: check`, or when it already has a result label, it is skipped, so a
+  maintainer's reopening still holds. (#11)
+
 - `/denounce @login [reason]` and `/unvouch @login` comment commands, next to `/vouch`, with
   the same permission check, protected-branch pull request and replies. `/denounce` writes
   `-login reason` in Vouch's format (replacing any vouch for them) and checks the pull request

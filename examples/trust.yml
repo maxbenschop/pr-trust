@@ -36,6 +36,11 @@ exempt_paths:
 on_unknown: label
 on_denounced: close
 
+# Draft pull requests: check them when they are opened ("check", the default), or leave
+# them alone until they are marked ready for review ("skip"). "skip" needs ready_for_review
+# in your workflow's pull_request_target types.
+drafts: check
+
 # Comment on PRs from unadmitted authors ("unknown"), or only when closing ("never").
 comment: unknown
 

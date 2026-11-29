@@ -29,6 +29,11 @@ export type TrustConfig = {
   messageFile: string | null;
   /** Label per result; an empty string turns that label off. */
   labels: Labels;
+  /**
+   * "check": check draft PRs like any other, when they are opened. "skip": leave drafts
+   * alone and check them when they are marked ready for review.
+   */
+  drafts: "check" | "skip";
 };
 
 export type Labels = { admitted: string; unknown: string; denounced: string; error: string };
@@ -106,6 +111,7 @@ export const CONFIG_KEYS = [
   "comment",
   "message_file",
   "labels",
+  "drafts",
 ] as const;
 
 const MERGED_KEYS = ["repo", "min", "within"];
@@ -156,6 +162,7 @@ export function validateConfig(raw: unknown): TrustConfig {
   const onUnknown = parseChoice(raw, "on_unknown", ["label", "close"], "label", problems);
   const onDenounced = parseChoice(raw, "on_denounced", ["label", "close"], "close", problems);
   const comment = parseChoice(raw, "comment", ["unknown", "never"], "unknown", problems);
+  const drafts = parseChoice(raw, "drafts", ["check", "skip"], "check", problems);
 
   let messageFile: string | null = null;
   if (raw.message_file !== undefined) {
@@ -179,7 +186,7 @@ export function validateConfig(raw: unknown): TrustConfig {
   }
 
   if (problems.length > 0) throw new ConfigError(problems.list);
-  return { ownList, admit, minAccountAge, exemptPaths, onUnknown, onDenounced, comment, messageFile, labels };
+  return { ownList, admit, minAccountAge, exemptPaths, onUnknown, onDenounced, comment, messageFile, labels, drafts };
 }
 
 function parseChoice<T extends string>(

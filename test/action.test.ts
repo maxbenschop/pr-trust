@@ -423,6 +423,55 @@ describe("runCheck", () => {
     expect(writes()).not.toContain("PATCH /pulls/7");
   });
 
+  describe("drafts", () => {
+    const rules = (drafts: string) => ({ files: { "me/repo:.github/trust.yml": `own_list: none\non_unknown: close\ndrafts: ${drafts}\n` } });
+    const ready = { action: "ready_for_review", sender: "newbie" };
+
+    it("checks a draft when it is opened by default", async () => {
+      const { gh, writes } = fakeGitHub(rules("check"));
+      expect((await runCheck(gh, { ...base, pr: pr({ draft: true }) })).status).toBe("unknown");
+      expect(writes()).toContain("PATCH /pulls/7");
+    });
+
+    it("with drafts: check, does not check again when it is marked ready", async () => {
+      const { gh, writes } = fakeGitHub(rules("check"));
+      const result = await runCheck(gh, { ...base, trigger: ready, pr: pr() });
+      expect(result).toMatchObject({ status: "skipped", reason: "it was checked when it was opened (drafts: check)" });
+      expect(writes()).toEqual([]);
+    });
+
+    it("with drafts: skip, leaves a draft alone and checks it when it is marked ready", async () => {
+      const draft = fakeGitHub(rules("skip"));
+      const skipped = await runCheck(draft.gh, { ...base, pr: pr({ draft: true }) });
+      expect(skipped).toMatchObject({ status: "skipped", reason: expect.stringContaining("is a draft") });
+      expect(draft.writes()).toEqual([]);
+
+      const readied = fakeGitHub(rules("skip"));
+      expect((await runCheck(readied.gh, { ...base, trigger: ready, pr: pr() })).status).toBe("unknown");
+      expect(readied.writes()).toContain("PATCH /pulls/7");
+
+      const notDraft = fakeGitHub(rules("skip"));
+      expect((await runCheck(notDraft.gh, { ...base, pr: pr() })).status).toBe("unknown");
+    });
+
+    it("with drafts: skip, still checks a PR that was checked before it became a draft", async () => {
+      // A maintainer reopened it, the author made it a draft and then ready again: not closed again.
+      const readied = fakeGitHub(rules("skip"));
+      const result = await runCheck(readied.gh, { ...base, trigger: ready, pr: pr({ labels: ["trust: unknown"] }) });
+      expect(result).toMatchObject({ status: "skipped", reason: "it was checked before it became a draft" });
+      expect(readied.writes()).toEqual([]);
+
+      // The trust list changed: a labelled draft is checked again like any other PR.
+      const relisted = fakeGitHub({ files: { "me/repo:.github/trust.yml": "drafts: skip\n", "me/repo:.github/VOUCHED.td": "newbie\n" } });
+      const again = await runCheck(relisted.gh, {
+        ...base,
+        trigger: { action: "list-changed", sender: "maintainer" },
+        pr: pr({ draft: true, labels: ["trust: unknown"] }),
+      });
+      expect(again.status).toBe("admitted");
+    });
+  });
+
   it("changes nothing in a dry run", async () => {
     const { gh, writes } = fakeGitHub({ files: { "me/repo:.github/trust.yml": "on_unknown: close\n" } });
     const result = await runCheck(gh, { ...base, dryRun: true, pr: pr() });

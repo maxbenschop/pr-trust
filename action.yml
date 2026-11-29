@@ -44,7 +44,8 @@ inputs:
 outputs:
   status:
     description: >-
-      admitted, exempt, unknown, denounced, skipped (maintainer, bot or closed PR) or error. On a
+      admitted, exempt, unknown, denounced, skipped (maintainer, bot, closed PR, or a draft under
+      drafts: skip) or error. On a
       comment: the result of checking the PR again after /vouch or /denounce, else skipped (or
       error if the command failed). On a push: skipped. With validate: valid or invalid.
   admitted:

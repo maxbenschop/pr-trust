@@ -147,6 +147,7 @@ on_unknown: close
       comment: "unknown",
       messageFile: null,
       labels: DEFAULT_LABELS,
+      drafts: "check",
     });
     expect(parseConfig("own_list: none").ownList).toBeNull();
   });
@@ -211,6 +212,13 @@ labels: { unknown: "needs vouch", admitted: "" }
     expect(config).toMatchObject({ onDenounced: "label", comment: "never", messageFile: ".github/trust-message.md" });
     expect(config.labels).toEqual({ ...DEFAULT_LABELS, unknown: "needs vouch", admitted: "" });
     expect(() => parseConfig("labels: { colour: x }")).toThrow('labels: unknown key "colour"');
+  });
+
+  it("parses drafts", () => {
+    expect(parseConfig("drafts: skip").drafts).toBe("skip");
+    expect(parseConfig("drafts: check").drafts).toBe("check");
+    expect(() => parseConfig("drafts: skp")).toThrow('drafts must be "check" or "skip" (did you mean "skip"?)');
+    expect(() => parseConfig("draft: skip")).toThrow('unknown key "draft" (did you mean "drafts"?)');
   });
 
   it("parses list references", () => {
